@@ -3,6 +3,7 @@ name = "libvips-sys"
 version = "0.1.0"
 edition = "2021"
 description = "Raw FFI bindings for libvips"
+license = "Apache-2.0"
 links = "vips"
 
 [dependencies]

@@ -3,6 +3,7 @@ name = "sharp-rs"
 version = "0.1.0"
 edition = "2021"
 description = "High-performance, libvips-based image processing library"
+license = "Apache-2.0"
 
 [dependencies]
 libvips-sys = { path = "../libvips-sys" }
