@@ -6,8 +6,10 @@ description = "High-performance, libvips-based image processing library"
 license = "Apache-2.0"
 
 [dependencies]
-libvips-sys = { path = "../libvips-sys" }
+libvips-sys = { path = "../libvips-sys", default-features = false }
 tokio = { version = "1.35", features = ["rt", "macros"] }
 
 [features]
-default = []
+default = ["bundled"]
+# Download a pinned prebuilt libvips when no system install is found.
+bundled = ["libvips-sys/bundled"]

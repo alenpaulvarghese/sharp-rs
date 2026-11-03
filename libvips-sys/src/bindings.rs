@@ -22,6 +22,7 @@ extern "C" {
 
     // Initialization
     pub fn vips_init(argv0: *const ::std::os::raw::c_char) -> ::std::os::raw::c_int;
+    pub fn vips_version(flag: ::std::os::raw::c_int) -> ::std::os::raw::c_int;
     
     // Image Loading
     pub fn vips_image_new_from_file(

@@ -20,4 +20,3 @@ This document outlines all the remaining features required to bring `sharp-rs` u
 
 ## Future / Advanced
 - `[ ]` Streams (Piping Tokio `AsyncRead`/`AsyncWrite` streams directly into `libvips`).
-- `[ ]` Switch `libvips-vendor-win64` to use `lovell/sharp-libvips` highly optimized binaries for production release.

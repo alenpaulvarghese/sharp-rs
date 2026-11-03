@@ -2,11 +2,9 @@
 /target/
 **/target/
 
-# Prebuilt libvips binaries (downloaded per target at build time)
-libvips-vendor-win64/vendor/
-
 # Local tooling state
 .omo/
+.omc/
 .codegraph/
 .vscode/
 .idea/
