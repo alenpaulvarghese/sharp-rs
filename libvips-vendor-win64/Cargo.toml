@@ -1,0 +1,8 @@
+[package]
+name = "libvips-vendor-win64"
+version = "0.1.0"
+edition = "2021"
+description = "Bundled libvips binaries for Windows x64"
+links = "vips_vendor"
+
+[dependencies]

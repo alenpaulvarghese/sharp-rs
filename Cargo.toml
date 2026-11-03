@@ -1,0 +1,7 @@
+[workspace]
+members = [
+    "libvips-sys",
+    "sharp-rs",
+    "libvips-vendor-win64"
+]
+resolver = "2"

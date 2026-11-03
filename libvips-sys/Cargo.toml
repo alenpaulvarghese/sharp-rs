@@ -1,0 +1,17 @@
+[package]
+name = "libvips-sys"
+version = "0.1.0"
+edition = "2021"
+description = "Raw FFI bindings for libvips"
+links = "vips"
+
+[dependencies]
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
+libvips-vendor-win64 = { path = "../libvips-vendor-win64" }
+
+[build-dependencies]
+pkg-config = "0.3"
+
+[features]
+default = []
