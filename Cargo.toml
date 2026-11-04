@@ -4,3 +4,4 @@ members = [
     "sharp-rs",
 ]
 resolver = "2"
+exclude = ["fuzz"]

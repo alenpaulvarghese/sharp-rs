@@ -1,0 +1,5 @@
+target/
+corpus/
+artifacts/
+coverage/
+# Findings worth keeping go in regressions/, not here.

@@ -1,0 +1,40 @@
+[package]
+name = "sharp-rs-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Fuzz targets for sharp-rs (standalone crate, excluded from the workspace)"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+libfuzzer-sys = "0.4"
+# No `tokio`: the fuzz targets are synchronous.
+sharp-rs = { path = "../sharp-rs", default-features = false, features = ["bundled"] }
+
+[profile.release]
+# Keep symbols so crash reports and ASan stacks name our code.
+debug = 1
+
+[[bin]]
+name = "pipeline_ops"
+path = "fuzz_targets/pipeline_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_bytes"
+path = "fuzz_targets/decode_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "svg_input"
+path = "fuzz_targets/svg_input.rs"
+test = false
+doc = false
+bench = false
