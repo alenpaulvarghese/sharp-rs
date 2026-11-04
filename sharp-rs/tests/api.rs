@@ -450,11 +450,27 @@ mod input {
         assert_eq!(dimensions(tiff), (40, 20));
 
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="10"><rect width="30" height="10" fill="red"/></svg>"#;
-        let svg = Sharp::from_bytes(svg.as_slice());
+        let svg = Sharp::from_bytes(svg.as_slice()).allow_svg();
         assert_eq!(svg.metadata().unwrap().format, "svg");
         let pixels = decode_png(&svg.png().to_vec().unwrap());
         assert_eq!((pixels.width, pixels.height), (30, 10));
         assert_close(&pixels.at(15, 5)[..3], &RED, 0);
+    }
+
+    #[test]
+    fn svg_is_rejected_unless_allowed() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="10"/>"#;
+        let source = || Sharp::from_bytes(svg.as_slice());
+        for error in [source().metadata().unwrap_err(), source().png().to_vec().unwrap_err()] {
+            assert!(matches!(&error, SharpError::UnsupportedInput { format } if format == "svg"), "{error:?}");
+            assert!(error.to_string().contains("allow_svg"), "{error}");
+        }
+        assert!(source().allow_svg().metadata().is_ok());
+    }
+
+    #[test]
+    fn allow_svg_does_not_affect_other_formats() {
+        assert!(Sharp::from_bytes(solid_png(8, 8)).allow_svg().png().to_vec().is_ok());
     }
 
     #[test]
@@ -651,14 +667,14 @@ mod memory {
     #[test]
     fn svg_renders_crisply_at_the_requested_size() {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"#;
-        let output = Sharp::from_bytes(svg.as_slice()).resize_width(200).png().to_vec().unwrap();
+        let output = Sharp::from_bytes(svg.as_slice()).allow_svg().resize_width(200).png().to_vec().unwrap();
         assert_eq!(decode_png(&output).width, 200);
     }
 
     #[test]
     fn svg_cannot_be_scaled_without_bound() {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
-        let result = Sharp::from_bytes(svg.as_slice()).resize_width(100_000).png().to_vec();
+        let result = Sharp::from_bytes(svg.as_slice()).allow_svg().resize_width(100_000).png().to_vec();
         assert!(matches!(result, Err(SharpError::InvalidArgument(_))), "{result:?}");
     }
 }

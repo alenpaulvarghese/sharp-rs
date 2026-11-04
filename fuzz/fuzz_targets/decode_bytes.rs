@@ -19,7 +19,8 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
-    let metadata = Sharp::from_bytes(data.to_vec()).metadata();
+    let metadata = Sharp::from_bytes(data.to_vec())
+        .allow_svg().metadata();
     if let Ok(meta) = &metadata {
         assert!(meta.width > 0 && meta.height > 0, "metadata with an empty size: {meta:?}");
         assert!(meta.channels > 0 && meta.pages > 0, "metadata without bands or pages: {meta:?}");
@@ -27,6 +28,7 @@ fuzz_target!(|data: &[u8]| {
 
     // Forgiving decode: as much as possible, then a small resize.
     let lenient = Sharp::from_bytes(data.to_vec())
+        .allow_svg()
         .limit_input_pixels(LIMIT)
         .fail_on(FailOn::None)
         .auto_orient()
@@ -61,6 +63,7 @@ fuzz_target!(|data: &[u8]| {
 
     // Strict decode: the default, which must fail cleanly on damage rather than misbehave.
     let _ = Sharp::from_bytes(data.to_vec())
+        .allow_svg()
         .limit_input_pixels(LIMIT)
         .resize(16, 16)
         .fit(Fit::Cover)

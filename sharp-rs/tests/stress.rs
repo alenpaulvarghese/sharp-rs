@@ -380,7 +380,7 @@ fn every_path() -> Vec<Case> {
 
     cases.push(case("jpeg shrink-on-load", false, with!(jpeg; Sharp::from_bytes(jpeg.clone()).resize(100, 80).jpeg().to_vec())));
     cases.push(case("webp shrink-on-load", false, with!(webp; Sharp::from_bytes(webp.clone()).resize(100, 80).webp().to_vec())));
-    cases.push(case("svg shrink-on-load", false, with!(svg; Sharp::from_bytes(svg.clone()).resize(50, 50).png().to_vec())));
+    cases.push(case("svg shrink-on-load", false, with!(svg; Sharp::from_bytes(svg.clone()).allow_svg().resize(50, 50).png().to_vec())));
     cases.push(case("png to avif, contain (embed)", false, with!(png; Sharp::from_bytes(png.clone()).resize(64, 64).fit(Fit::Contain).avif().to_vec())));
     cases.push(case("rgba premultiplied resize, contain on transparent", false, with!(rgba; {
         Sharp::from_bytes(rgba.clone()).resize(120, 120).fit(Fit::Contain).background(Color { r: 1, g: 2, b: 3, a: 0 }).webp().to_vec()
@@ -444,7 +444,7 @@ fn every_path() -> Vec<Case> {
     cases.push(case("fill into an impossible size", true, with!(jpeg; {
         Sharp::from_bytes(jpeg.clone()).resize(2_000_000_000, 5).fit(Fit::Fill).png().to_vec()
     })));
-    cases.push(case("svg scaled past the limit", true, with!(svg; Sharp::from_bytes(svg.clone()).resize_width(900_000).png().to_vec())));
+    cases.push(case("svg scaled past the limit", true, with!(svg; Sharp::from_bytes(svg.clone()).allow_svg().resize_width(900_000).png().to_vec())));
     cases.push(case("avif output from junk", true, || Sharp::from_bytes(b"ftypavif junk junk junk junk".to_vec()).avif().to_vec()));
     cases
 }
@@ -601,7 +601,7 @@ fn varied_jobs() -> Vec<(String, Sharp)> {
         ("webp", Sharp::from_bytes(i.webp.clone())),
         ("png", Sharp::from_bytes(i.png.clone())),
         ("rgba", Sharp::from_bytes(i.rgba.clone())),
-        ("svg", Sharp::from_bytes(i.svg.clone())),
+        ("svg", Sharp::from_bytes(i.svg.clone()).allow_svg()),
     ];
     let steps: Vec<(&str, fn(Sharp) -> Sharp)> = vec![
         ("cover", |s| s.resize(100, 80)),
@@ -827,7 +827,7 @@ isolated! {
             Err(SharpError::Vips { message, .. }) => message,
             other => panic!("{other:?}"),
         };
-        assert_eq!(message, "VipsForeignLoad: buffer is not in a known format");
+        assert_eq!(message, "VipsForeignLoad: source is not in a known format");
     }
 }
 
@@ -1188,7 +1188,7 @@ isolated! {
     /// `fail_on=warning` (the default) is meant to turn into an error. It does when
     /// the whole image is decoded, but not when the JPEG loader is asked to
     /// shrink-on-load (`shrink=8`): the pipeline then succeeds with a damaged picture.
-    #[ignore = "BUG: fail_on=warning is not enforced on the shrink-on-load JPEG path, so a damaged JPEG is accepted"]
+    #[ignore = "LIMITATION: Node's sharp behaves identically on these bytes; fail_on=warning is not enforced on the shrink-on-load JPEG path, so a damaged JPEG is accepted"]
     fn a_damaged_jpeg_fails_under_fail_on_warning_even_when_decoded_at_reduced_size() {
         let jpeg = &inputs().jpeg;
         let damaged = flip_bytes(jpeg.clone(), jpeg.len() / 3, 200);

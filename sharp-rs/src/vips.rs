@@ -163,6 +163,23 @@ impl Source {
             Ok(Self { ptr })
         }
     }
+
+    /// The name of the loader libvips would use, such as `jpegload_source`. This
+    /// only looks at the first bytes, so it's safe to call before deciding
+    /// whether to let the loader's parser anywhere near the input.
+    pub(crate) fn loader(&self) -> Result<String> {
+        unsafe {
+            let class = vips_foreign_find_load_source(self.ptr);
+            if class.is_null() {
+                return Err(vips_error("load"));
+            }
+            // The lookup gives a class name such as `VipsForeignLoadNsgifSource`,
+            // which depends on the decoder. Its nickname is stable.
+            let nickname = vips_nickname_find(g_type_from_name(class));
+            let name = if nickname.is_null() { class } else { nickname };
+            Ok(CStr::from_ptr(name).to_string_lossy().into_owned())
+        }
+    }
 }
 
 /// An owned reference to a libvips image. Images are never shared between

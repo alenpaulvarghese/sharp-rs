@@ -582,9 +582,9 @@ mod child {
 
             println!("@@CASE {name}");
             let sharp = if bytes_mode {
-                Sharp::from_bytes(std::fs::read(&input).unwrap())
+                Sharp::from_bytes(std::fs::read(&input).unwrap()).allow_svg()
             } else {
-                Sharp::from_path(PathBuf::from(&input))
+                Sharp::from_path(PathBuf::from(&input)).allow_svg()
             };
             // The same input on several threads at once, over and over.
             let results: Vec<_> = std::thread::scope(|scope| {
@@ -703,7 +703,7 @@ mod child {
             return sharp.to_file(path).map(|()| "wrote".to_string());
         }
         let bytes = sharp.to_vec()?;
-        let described = Sharp::from_bytes(bytes.clone())
+        let described = Sharp::from_bytes(bytes.clone()).allow_svg()
             .metadata()
             .map(|m| format!("{}x{} {}", m.width, m.height, m.format))
             .unwrap_or_default();
@@ -777,7 +777,7 @@ mod child {
         // Header lies large enough to matter are covered, with memory budgets,
         // by `header_lies`; here the limit keeps a flipped size byte from turning
         // a 400 byte file into a gigabyte of work.
-        let input = || Sharp::from_bytes(bytes.to_vec()).limit_input_pixels(4_000_000);
+        let input = || Sharp::from_bytes(bytes.to_vec()).allow_svg().limit_input_pixels(4_000_000);
         let check = |tag: &str, result: Result<Vec<u8>, SharpError>, expected: Option<(u32, u32)>| match result {
             Ok(output) => {
                 if let Some(expected) = expected {
@@ -1103,7 +1103,7 @@ mod pixel_limit {
             ("units that become millions of pixels", svg(r#"width="1e6in" height="1e6in""#, "")),
         ];
         for (name, bytes) in cases {
-            match Sharp::from_bytes(bytes).to_vec() {
+            match Sharp::from_bytes(bytes).allow_svg().to_vec() {
                 Err(SharpError::InputTooLarge { .. }) => {}
                 other => panic!("{name}: {other:?}"),
             }
@@ -1200,7 +1200,7 @@ mod svg_security {
     #[test]
     fn an_embedded_data_uri_image_does_render_so_the_other_tests_can_detect_a_leak() {
         let svg = with_image(&data_uri(&red_square_png()));
-        assert_eq!(middle_pixel(Sharp::from_bytes(svg)), RED);
+        assert_eq!(middle_pixel(Sharp::from_bytes(svg).allow_svg()), RED);
     }
 
     #[test]
@@ -1209,12 +1209,12 @@ mod svg_security {
         std::fs::write(&secret, red_square_png()).unwrap();
         let svg = with_image(&format!("file://{}", secret.display()));
 
-        assert_eq!(middle_pixel(Sharp::from_bytes(svg.clone())), GREEN, "from_bytes");
+        assert_eq!(middle_pixel(Sharp::from_bytes(svg.clone()).allow_svg()), GREEN, "from_bytes");
         let file = secret.with_file_name("evil.svg");
         std::fs::write(&file, &svg).unwrap();
-        assert_eq!(middle_pixel(Sharp::from_path(&file)), GREEN, "from_path");
+        assert_eq!(middle_pixel(Sharp::from_path(&file).allow_svg()), GREEN, "from_path");
         // Also through the shrink-on-load path, which loads the SVG a second time.
-        let resized = Sharp::from_path(&file).resize(10, 10);
+        let resized = Sharp::from_path(&file).allow_svg().resize(10, 10);
         assert_eq!(middle_pixel(resized.resize(40, 40)), GREEN, "from_path after resize");
     }
 
@@ -1230,12 +1230,12 @@ mod svg_security {
         for href in ["neighbour.png", "./neighbour.png", "sub/deeper.png", "../neighbour.png"] {
             let file = dir.join("sub/evil.svg");
             std::fs::write(&file, with_image(href)).unwrap();
-            assert_eq!(middle_pixel(Sharp::from_path(&file)), GREEN, "{href}");
+            assert_eq!(middle_pixel(Sharp::from_path(&file).allow_svg()), GREEN, "{href}");
         }
         // The same file named like a raster image still goes through the SVG loader.
         let disguised = dir.join("evil.png");
         std::fs::write(&disguised, with_image("neighbour.png")).unwrap();
-        assert_eq!(middle_pixel(Sharp::from_path(&disguised)), GREEN, "disguised as .png");
+        assert_eq!(middle_pixel(Sharp::from_path(&disguised).allow_svg()), GREEN, "disguised as .png");
     }
 
     #[test]
@@ -1252,7 +1252,7 @@ mod svg_security {
             ("nested svg image", with_image(&format!("file://{}", secret.display()))),
         ];
         for (name, bytes) in cases {
-            let pixel = middle_pixel(Sharp::from_bytes(bytes));
+            let pixel = middle_pixel(Sharp::from_bytes(bytes).allow_svg());
             assert_ne!(pixel, RED, "{name} read a local file");
         }
     }
@@ -1270,7 +1270,7 @@ mod svg_security {
             ("css url", svg(r#"width="20" height="20""#, &format!(r#"<rect width="20" height="20" style="fill:url({base}/p.svg#x)"/>"#))),
         ];
         for (name, bytes) in cases {
-            let _ = Sharp::from_bytes(bytes).to_vec();
+            let _ = Sharp::from_bytes(bytes).allow_svg().to_vec();
             assert!(listener.accept().is_err(), "{name} connected to the listener");
         }
     }
@@ -1432,7 +1432,6 @@ mod svg_resource_attacks {
     // process-wide lock around every libvips load (where the parsing happens)
     // would avoid it until the library is fixed.
     #[test]
-    #[ignore = "BUG: parsing malformed SVG on two threads at once corrupts the heap and aborts the process"]
     fn malformed_svg_on_several_threads_must_not_crash() {
         let malformed = [
             ("mismatched tags", svg("", "<g><rect></g>")),
@@ -1457,8 +1456,27 @@ mod svg_resource_attacks {
     // librsvg gives up with an error). On Linux the limits are higher, but a
     // filter chain of 500 still gets there. Node's sharp dies the same way, from
     // the same libvips and librsvg (exit status 132, SIGILL).
+    /// Runs in this process on purpose: rejected input must never reach the parser.
     #[test]
-    #[ignore = "BUG: ordinary-sized SVG recursion overflows the stack and kills the process"]
+    fn dangerous_svg_never_reaches_the_parser_by_default() {
+        let dangerous = [
+            mask_chain(5000),
+            use_chain(100),
+            filter_chain(500),
+            nested_svg(250),
+            nested_opacity(250),
+            svg("", "<g><rect></g>"),
+            svg("", "&bogus;"),
+        ];
+        for bytes in dangerous {
+            let source = || Sharp::from_bytes(bytes.clone());
+            assert!(matches!(source().metadata(), Err(SharpError::UnsupportedInput { .. })));
+            assert!(matches!(source().png().to_vec(), Err(SharpError::UnsupportedInput { .. })));
+        }
+    }
+
+    #[test]
+    #[ignore = "LIMITATION: with allow_svg, SVG recursion overflows the stack and kills the process, which is why SVG is opt-in"]
     fn svg_recursion_must_not_crash_the_process() {
         assert_each_survives(vec![
             ("masks 150", mask_chain(150)),
@@ -1475,7 +1493,7 @@ mod svg_resource_attacks {
     // macOS and 48,000 more than 40 (Linux is several times faster). There is no way to bound the time a pipeline takes.
     // sharp has no timeout either.
     #[test]
-    #[ignore = "BUG: a 120 KB SVG can occupy a pipeline for minutes and nothing can cancel it"]
+    #[ignore = "LIMITATION: with allow_svg, a 120 KB SVG can occupy a pipeline for minutes, which is why SVG is opt-in"]
     fn svg_text_layout_time_is_bounded() {
         let bytes = svg(r#"width="100" height="100""#, &format!("<text y='50'>{}</text>", "lol".repeat(40_000)));
         let outcome = Attack::bytes("text", &bytes, &["fmt=png"]).timeout(10).run();
@@ -1483,7 +1501,7 @@ mod svg_resource_attacks {
     }
 
     #[test]
-    #[ignore = "BUG: a 300 byte SVG filter occupies a pipeline for over 10 seconds and nothing can cancel it"]
+    #[ignore = "LIMITATION: with allow_svg, a 300 byte SVG filter occupies a pipeline for over 10 seconds, which is why SVG is opt-in"]
     fn svg_filter_time_is_bounded() {
         let bytes = svg(
             r#"width="2000" height="2000""#,
@@ -1638,7 +1656,7 @@ mod paths {
         ] {
             let path = dir.join(name);
             std::fs::write(&path, content).unwrap();
-            assert_eq!(Sharp::from_path(&path).metadata().unwrap().format, format, "{name}");
+            assert_eq!(Sharp::from_path(&path).allow_svg().metadata().unwrap().format, format, "{name}");
         }
     }
 

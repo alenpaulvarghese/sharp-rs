@@ -66,6 +66,9 @@ extern "C" {
     pub fn vips_cache_set_max_mem(max_mem: usize);
     pub fn vips_cache_set_max_files(max_files: ::std::os::raw::c_int);
 
+    pub fn g_type_from_name(name: *const ::std::os::raw::c_char) -> GType;
+    pub fn vips_nickname_find(type_: GType) -> *const ::std::os::raw::c_char;
+
     // Errors
     pub fn vips_error_buffer_copy() -> *mut ::std::os::raw::c_char;
 
@@ -78,6 +81,9 @@ extern "C" {
     ) -> *mut VipsArrayDouble;
 
     // Image Loading
+    pub fn vips_foreign_find_load_source(
+        source: *mut VipsSource,
+    ) -> *const ::std::os::raw::c_char;
     pub fn vips_source_new_from_file(filename: *const ::std::os::raw::c_char) -> *mut VipsSource;
     pub fn vips_source_new_from_blob(blob: *mut VipsBlob) -> *mut VipsSource;
     pub fn vips_image_new_from_source(

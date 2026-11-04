@@ -187,7 +187,7 @@ fn run_case(case: &Case) -> Corpus {
         quality: None,
         limit: 268_402_689,
     };
-    let mut sharp = Sharp::from_bytes(seed.bytes.to_vec());
+    let mut sharp = Sharp::from_bytes(seed.bytes.to_vec()).allow_svg();
 
     // The model needs sizes to build "inside" extracts, so it tracks them as it goes.
     // `Scenario` is only evaluated at the end; here we just need a plausible current size,

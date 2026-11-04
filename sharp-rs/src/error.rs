@@ -10,6 +10,12 @@ pub type Result<T> = std::result::Result<T, SharpError>;
 pub enum SharpError {
     /// A builder argument was rejected before any image work started.
     InvalidArgument(String),
+    /// The input is in a format that isn't accepted. SVG is only accepted after
+    /// [`Sharp::allow_svg`](crate::Sharp::allow_svg).
+    UnsupportedInput {
+        /// The format's name, such as `svg`.
+        format: String,
+    },
     /// libvips failed.
     Vips {
         /// The operation that failed, such as `resize`. This is always accurate.
@@ -42,6 +48,10 @@ impl fmt::Display for SharpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidArgument(message) => write!(f, "invalid argument: {message}"),
+            Self::UnsupportedInput { format } if format == "svg" => {
+                write!(f, "SVG input is disabled; only call allow_svg() for SVG you trust")
+            }
+            Self::UnsupportedInput { format } => write!(f, "`{format}` input isn't supported"),
             Self::Vips { operation, message } => write!(f, "{operation} failed: {message}"),
             Self::InputTooLarge { pixels, limit } => {
                 write!(f, "input has {pixels} pixels, which exceeds the limit of {limit}")

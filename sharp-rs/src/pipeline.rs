@@ -7,6 +7,7 @@ use crate::sharp::{Angle, Color, Fit, Format, Input, Op, Resize, Sharp};
 use crate::vips::{release_freed_memory, with_vips, Image, Source};
 use crate::Metadata;
 use std::ffi::CString;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Sequential access decodes pixels top to bottom as they're needed, rather than
 /// holding the whole image in memory. Operations that can't work this way call
@@ -41,7 +42,7 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
     validate(sharp)?;
     let _permit = acquire_pipeline();
     let output = with_vips(|| {
-        let source = open(&sharp.input)?;
+        let Opened { source, _svg_lock } = open(sharp)?;
         let base_options = load_options(sharp);
         let input = Image::load(&source, &CString::new(base_options.as_str()).expect("no NUL bytes"))?;
         check_pixel_limit(&input, sharp.limit_input_pixels)?;
@@ -75,9 +76,9 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
     output
 }
 
-pub(crate) fn metadata(input: &Input) -> Result<Metadata> {
+pub(crate) fn metadata(sharp: &Sharp) -> Result<Metadata> {
     with_vips(|| {
-        let source = open(input)?;
+        let Opened { source, _svg_lock } = open(sharp)?;
         let image = Image::load(&source, c"")?;
         Ok(Metadata {
             format: image.loader().as_deref().map(format_name).unwrap_or_default().to_string(),
@@ -99,14 +100,39 @@ fn check_pixel_limit(image: &Image, limit: u64) -> Result<()> {
     Ok(())
 }
 
-fn open(input: &Input) -> Result<Source> {
-    match input {
-        Input::Path(path) => Source::from_path(path),
+/// Formats that may reach a decoder. A system libvips can have many more loaders
+/// (ImageMagick, PDF and others), which shouldn't be reachable by a crafted upload.
+const ACCEPTED_FORMATS: [&str; 6] = ["jpeg", "png", "webp", "heif", "gif", "tiff"];
+
+/// Held while an SVG is being parsed and rendered. libvips' parser reports errors
+/// through global state, so concurrent failures corrupt the heap and abort the process.
+static SVG_LOCK: Mutex<()> = Mutex::new(());
+
+struct Opened {
+    source: Source,
+    _svg_lock: Option<MutexGuard<'static, ()>>,
+}
+
+/// Opens the input, checking its format before any parser runs.
+fn open(sharp: &Sharp) -> Result<Opened> {
+    let source = match &sharp.input {
+        Input::Path(path) => Source::from_path(path)?,
         Input::Bytes(bytes) if bytes.is_empty() => {
-            Err(SharpError::InvalidArgument("input buffer is empty".to_string()))
+            return Err(SharpError::InvalidArgument("input buffer is empty".to_string()));
         }
-        Input::Bytes(bytes) => Source::from_bytes(bytes),
-    }
+        Input::Bytes(bytes) => Source::from_bytes(bytes)?,
+    };
+
+    let loader = source.loader()?;
+    let format = format_name(&loader);
+    let _svg_lock = if format == "svg" && sharp.allow_svg {
+        Some(SVG_LOCK.lock().unwrap_or_else(PoisonError::into_inner))
+    } else if ACCEPTED_FORMATS.contains(&format) {
+        None
+    } else {
+        return Err(SharpError::UnsupportedInput { format: format.to_string() });
+    };
+    Ok(Opened { source, _svg_lock })
 }
 
 fn validate(sharp: &Sharp) -> Result<()> {

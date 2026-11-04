@@ -121,7 +121,8 @@ impl Color {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Metadata {
-    /// The decoder's format name, such as `jpeg`, `png`, `webp` or `heif` (which includes AVIF).
+    /// The decoder's format name: `jpeg`, `png`, `webp`, `heif` (which includes AVIF),
+    /// `gif`, `tiff` or `svg`.
     pub format: String,
     /// Width in pixels, before any EXIF orientation is applied.
     pub width: u32,
@@ -198,6 +199,7 @@ pub struct Sharp {
     pub(crate) quality: Option<u8>,
     pub(crate) limit_input_pixels: u64,
     pub(crate) fail_on: FailOn,
+    pub(crate) allow_svg: bool,
 }
 
 impl Sharp {
@@ -213,6 +215,7 @@ impl Sharp {
             quality: None,
             limit_input_pixels: DEFAULT_LIMIT_INPUT_PIXELS,
             fail_on: FailOn::default(),
+            allow_svg: false,
         }
     }
 
@@ -361,9 +364,23 @@ impl Sharp {
         self
     }
 
+    /// Accepts SVG input, which is rejected by default.
+    ///
+    /// **Only use this for SVG you trust.** A few kilobytes of SVG can crash the
+    /// whole process through deeply nested references, or tie up a thread for a
+    /// long time, and neither can be prevented from here. Don't enable it for
+    /// user uploads. SVG files also can't read local files or the network.
+    ///
+    /// SVG pipelines run one at a time, because libvips' SVG parser corrupts
+    /// memory if two threads hit a malformed file at once.
+    pub fn allow_svg(mut self) -> Self {
+        self.allow_svg = true;
+        self
+    }
+
     /// Reads the input's header without decoding its pixels or running the pipeline.
     pub fn metadata(&self) -> Result<Metadata> {
-        pipeline::metadata(&self.input)
+        pipeline::metadata(self)
     }
 
     /// Runs the pipeline and returns the encoded image.

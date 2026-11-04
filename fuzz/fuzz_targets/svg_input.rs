@@ -227,12 +227,13 @@ fuzz_target!(|data: &[u8]| {
         )
     };
 
-    let metadata = Sharp::from_bytes(svg.clone()).metadata();
+    let metadata = Sharp::from_bytes(svg.clone()).allow_svg().metadata();
     if let Ok(meta) = &metadata {
         assert!(meta.width > 0 && meta.height > 0, "SVG metadata with an empty size: {meta:?}");
     }
 
     let result = Sharp::from_bytes(svg.clone())
+        .allow_svg()
         .limit_input_pixels(LIMIT)
         .resize(width, height)
         .fit(fit)
