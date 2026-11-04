@@ -2,7 +2,7 @@
 //! pointers into owned values, so the rest of the crate is safe Rust.
 
 use crate::error::{Result, SharpError};
-use libvips_sys::*;
+use sharp_rs_sys::*;
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;

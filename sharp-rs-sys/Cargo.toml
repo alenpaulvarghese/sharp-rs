@@ -1,9 +1,15 @@
 [package]
-name = "libvips-sys"
+name = "sharp-rs-sys"
 version = "0.1.0"
 edition = "2021"
-description = "Raw FFI bindings for libvips"
+description = "Raw FFI bindings for libvips, with a pinned prebuilt binary, for sharp-rs"
 license = "Apache-2.0"
+repository = "https://github.com/alenpaulvarghese/sharp-rs"
+readme = "../README.md"
+rust-version = "1.88"
+keywords = ["libvips", "vips", "image", "ffi"]
+categories = ["external-ffi-bindings", "multimedia::images"]
+include = ["src/**", "build.rs", "Cargo.toml", "tests/**", "LICENSE"]
 links = "vips"
 
 [dependencies]

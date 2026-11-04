@@ -64,7 +64,7 @@ fn cases() -> Vec<Case<'static>> {
 fn pinned_libvips() -> bool {
     // SAFETY: vips_version only reports the version the library was built as.
     let version = unsafe {
-        (libvips_sys::vips_version(0), libvips_sys::vips_version(1), libvips_sys::vips_version(2))
+        (sharp_rs_sys::vips_version(0), sharp_rs_sys::vips_version(1), sharp_rs_sys::vips_version(2))
     };
     version == PINNED_LIBVIPS
 }

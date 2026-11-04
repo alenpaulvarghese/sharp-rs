@@ -234,17 +234,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libvips-sys"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "pkg-config",
- "sha2",
- "tar",
- "ureq",
-]
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -385,7 +374,7 @@ dependencies = [
 name = "sharp-rs"
 version = "0.1.0"
 dependencies = [
- "libvips-sys",
+ "sharp-rs-sys",
 ]
 
 [[package]]
@@ -395,6 +384,17 @@ dependencies = [
  "arbitrary",
  "libfuzzer-sys",
  "sharp-rs",
+]
+
+[[package]]
+name = "sharp-rs-sys"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "pkg-config",
+ "sha2",
+ "tar",
+ "ureq",
 ]
 
 [[package]]

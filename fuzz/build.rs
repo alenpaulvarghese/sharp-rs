@@ -1,6 +1,6 @@
 //! Two jobs:
 //! 1. Turn `seeds/manifest.tsv` into a Rust table that embeds every seed image.
-//! 2. Let the fuzz binaries find the bundled libvips, which the libvips-sys build
+//! 2. Let the fuzz binaries find the bundled libvips, which the sharp-rs-sys build
 //!    script copies next to them (a dependency can't set an rpath itself).
 
 use std::env;
@@ -51,7 +51,7 @@ fn main() {
     };
     println!("cargo:rustc-link-arg-bins=-Wl,-rpath,{origin}");
 
-    // With `cargo fuzz`, which always passes `--target`, libvips-sys leaves the
+    // With `cargo fuzz`, which always passes `--target`, sharp-rs-sys leaves the
     // library in `<profile>/build/` rather than next to the binaries. Point there too.
     // (This is a local fuzzing convenience; the path is absolute on purpose.)
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());

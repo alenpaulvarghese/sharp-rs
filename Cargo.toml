@@ -1,6 +1,6 @@
 [workspace]
 members = [
-    "libvips-sys",
+    "sharp-rs-sys",
     "sharp-rs",
 ]
 resolver = "2"

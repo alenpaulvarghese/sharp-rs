@@ -2,20 +2,30 @@
 name = "sharp-rs"
 version = "0.1.0"
 edition = "2021"
-description = "High-performance, libvips-based image processing library"
+description = "High-performance image processing powered by libvips, with an API modelled on Node's sharp"
 license = "Apache-2.0"
+repository = "https://github.com/alenpaulvarghese/sharp-rs"
+readme = "../README.md"
+rust-version = "1.88"
+keywords = ["image", "resize", "libvips", "sharp", "thumbnail"]
+categories = ["multimedia::images", "api-bindings"]
+# The test suites hold about a megabyte of fixtures, which users don't need.
+include = ["src/**", "Cargo.toml", "LICENSE"]
 
 [dependencies]
-libvips-sys = { path = "../libvips-sys", default-features = false }
+sharp-rs-sys = { path = "../sharp-rs-sys", version = "0.1.0", default-features = false }
 tokio = { version = "1.35", features = ["rt", "sync"], optional = true }
 
 [dev-dependencies]
 png = "0.18"
 tokio = { version = "1.35", features = ["rt", "macros"] }
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = ["bundled", "tokio"]
 # Use a pinned prebuilt libvips rather than a system install, downloading it if needed.
-bundled = ["libvips-sys/bundled"]
+bundled = ["sharp-rs-sys/bundled"]
 # Adds the `*_async` terminal methods.
 tokio = ["dep:tokio"]

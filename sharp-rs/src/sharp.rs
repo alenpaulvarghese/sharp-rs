@@ -1,6 +1,6 @@
 use crate::error::{Result, SharpError};
 use crate::pipeline;
-use libvips_sys::{VIPS_ANGLE_D180, VIPS_ANGLE_D270, VIPS_ANGLE_D90};
+use sharp_rs_sys::{VIPS_ANGLE_D180, VIPS_ANGLE_D270, VIPS_ANGLE_D90};
 use std::fmt;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};

@@ -273,7 +273,7 @@ async fn application_job_runs_within(ms: u64) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// libvips introspection, declared here because libvips-sys doesn't bind it
+// libvips introspection, declared here because sharp-rs-sys doesn't bind it
 // ---------------------------------------------------------------------------
 
 type MapFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void;
@@ -477,13 +477,13 @@ isolated! {
         // One round first: it initialises libvips and anything it creates lazily.
         run_every_path(&cases);
         let objects = live_objects();
-        let (allocations, bytes) = unsafe { (libvips_sys::vips_tracked_get_allocs(), libvips_sys::vips_tracked_get_mem()) };
+        let (allocations, bytes) = unsafe { (sharp_rs_sys::vips_tracked_get_allocs(), sharp_rs_sys::vips_tracked_get_mem()) };
 
         for _ in 0..6 {
             run_every_path(&cases);
         }
         assert_eq!(live_objects(), objects, "libvips objects (images, sources, ...) were leaked");
-        let (allocations_after, bytes_after) = unsafe { (libvips_sys::vips_tracked_get_allocs(), libvips_sys::vips_tracked_get_mem()) };
+        let (allocations_after, bytes_after) = unsafe { (sharp_rs_sys::vips_tracked_get_allocs(), sharp_rs_sys::vips_tracked_get_mem()) };
         assert_eq!((allocations_after, bytes_after), (allocations, bytes), "libvips pixel buffers were leaked");
         report!("live objects after 7 rounds of {} paths: {:?}", cases.len(), objects);
     }
@@ -857,7 +857,7 @@ isolated! {
 isolated! {
     /// With 8 threads about a quarter to a third of the failures lose their text
     /// or show another pipeline's (measured: 9% with 2 threads, 24% with 4, 33% with 8).
-    #[ignore = "BUG: libvips' error buffer is process-wide, so concurrent failures steal each other's message text"]
+    #[ignore = "LIMITATION: libvips' error buffer is process-wide, so concurrent failures steal each other's message text"]
     fn concurrent_failures_each_report_their_own_error_text() {
         let (failures, corrupted) = hammer_error_buffer(8, 500);
         assert_eq!(corrupted, 0, "{corrupted} of {failures} failures had missing or foreign text");
