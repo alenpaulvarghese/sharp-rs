@@ -378,6 +378,52 @@ mod output {
     }
 
     #[test]
+    fn to_file_leaves_no_temporary_files_behind() {
+        let path = temp_path("clean.png");
+        Sharp::from_bytes(solid_png(8, 8)).to_file(&path).unwrap();
+        Sharp::from_bytes(solid_png(8, 8)).to_file(&path).unwrap();
+        let names = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(names, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn to_file_keeps_an_existing_files_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_path("perms.png");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        Sharp::from_bytes(solid_png(8, 8)).to_file(&path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn to_file_writes_through_a_symlink() {
+        let target = temp_path("target.png");
+        let link = temp_path("link.png");
+        std::fs::write(&target, b"old").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        Sharp::from_bytes(solid_png(8, 8)).to_file(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(Sharp::from_path(&target).metadata().unwrap().width, 8);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn to_file_can_replace_a_writable_file_in_a_read_only_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_path("kept.png");
+        std::fs::write(&path, b"old").unwrap();
+        let dir = path.parent().unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = Sharp::from_bytes(solid_png(8, 8)).to_file(&path);
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        result.unwrap();
+        assert_eq!(Sharp::from_path(&path).metadata().unwrap().width, 8);
+    }
+
+    #[test]
     fn to_file_reports_io_errors_with_the_path() {
         let path = temp_path("missing-dir").join("a.png");
         let error = Sharp::from_bytes(solid_png(8, 8)).to_file(&path).unwrap_err();

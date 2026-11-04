@@ -1833,7 +1833,6 @@ mod to_file {
     // renaming it over the destination would keep the old one. Node's sharp
     // behaves the same way, since libvips writes straight to the destination.
     #[test]
-    #[ignore = "BUG: a write that fails part-way destroys the existing output and leaves a truncated image"]
     fn a_write_that_fails_part_way_keeps_the_previous_output() {
         let path = temp_path("out.png");
         std::fs::write(&path, b"PRECIOUS").unwrap();

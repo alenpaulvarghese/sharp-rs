@@ -2,7 +2,9 @@ use crate::error::{Result, SharpError};
 use crate::pipeline;
 use libvips_sys::{VIPS_ANGLE_D180, VIPS_ANGLE_D270, VIPS_ANGLE_D90};
 use std::fmt;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 /// The same default as Node's `sharp` uses for input, which is 16383 x 16383.
@@ -407,14 +409,54 @@ impl Sharp {
 
     /// Runs the pipeline and writes the encoded image to `path`.
     ///
-    /// `path` may be the same file as the input.
+    /// `path` may be the same file as the input. It's replaced in one step, so a
+    /// failure leaves any existing file untouched.
     pub fn to_file(self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
         let preferred = if self.format.is_none() { Some(format_from_extension(path)?) } else { None };
         let bytes = pipeline::run(&self, preferred)?;
-        std::fs::write(path, bytes)
+        write_atomically(path, &bytes)
             .map_err(|source| SharpError::Io { path: path.to_path_buf(), source })
     }
+}
+
+/// Writes through a temporary file, so a failure part-way (such as a full disk)
+/// can't destroy an existing image or leave a truncated one behind.
+fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    // Writing through a symlink replaces what it points to, not the link.
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = target.with_file_name(format!(".{name}.{}.{unique}.tmp", std::process::id()));
+
+    // Renaming over a file ignores its permissions, so a read-only file must be
+    // refused here. This doesn't change the file: nothing is written or truncated.
+    match std::fs::OpenOptions::new().write(true).open(&target) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+
+    let mut file = match std::fs::File::create_new(&temporary) {
+        Ok(file) => file,
+        // A file can be writable in a directory that isn't.
+        Err(error) if error.kind() == ErrorKind::PermissionDenied && target.is_file() => {
+            return std::fs::write(&target, bytes);
+        }
+        Err(error) => return Err(error),
+    };
+    let written = file.write_all(bytes).and_then(|()| {
+        drop(file);
+        if let Ok(existing) = std::fs::metadata(&target) {
+            std::fs::set_permissions(&temporary, existing.permissions())?;
+        }
+        std::fs::rename(&temporary, &target)
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 fn format_from_extension(path: &Path) -> Result<Format> {
