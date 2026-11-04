@@ -17,7 +17,7 @@ To design and build a high-performance, developer-friendly image processing libr
 ### **The Solution (`sharp-rs`)**
 Build a modern Rust crate providing:
 1. A **Fluent Builder API** (`Sharp::from_path(...).resize(...).webp(...).to_vec_async().await?`).
-2. **Zero-Config Bundled Binaries** (`cargo build` auto-downloads or builds `libvips` static/dynamic binaries if system `libvips` isn't installed).
+2. **Zero-Config Bundled Binaries** (`cargo build` downloads a checksum-pinned prebuilt `libvips`, with no system packages needed).
 3. **First-Class Async Support** (seamless integration with Tokio, Axum, Actix-web via `spawn_blocking`).
 
 ---
@@ -28,9 +28,9 @@ Build a modern Rust crate providing:
 | :--- | :--- | :--- | :--- |
 | **Underlying Engine** | `libvips` (C/C++) | Pure Rust (`image`, `zune-image`) | `libvips` (C/C++) |
 | **Execution Model** | Demand-driven scanline streaming | Eager, full in-memory pixel buffer | Demand-driven scanline streaming |
-| **Memory Consumption** | **Low & Constant** (~20–50 MB) | **High** (Scales with total image resolution) | **Low & Constant** |
+| **Memory Consumption** | **Low** for thumbnails (~35 MB for a 24 MP JPEG); up to the size of the image when an operation needs random access | **High** (Scales with total image resolution) | **Low**, if used carefully |
 | **Developer Experience** | Fluent Builder (`.resize().webp().to_vec()`) | Function-based array transforms | Verbose struct options / C-like calls |
-| **Async Execution** | Native `tokio::task::spawn_blocking` | Synchronous / Manual threads | Synchronous / Manual threads |
+| **Async Execution** | `tokio::task::spawn_blocking`, with a limit on concurrent pipelines | Synchronous / Manual threads | Synchronous / Manual threads |
 | **Binary Setup** | Auto-bundled prebuilts / `pkg-config` | Pure Rust (`cargo build` default) | Manual `apt-get` / `brew install vips` required |
 
 ---
@@ -56,71 +56,43 @@ In Rust, CPU-bound C FFI calls must not block Tokio’s async worker threads. We
     Returns Future                                        Blocks 1 worker thread
 ```
 
-#### **Rust Implementation Blueprint:**
-
-```rust
-// 1. Fluent Builder (Deferred Execution - Zero Cost)
-pub struct Sharp {
-    input: InputSource,
-    operations: Vec<Operation>,
-    format: Option<FormatOptions>,
-}
-
-impl Sharp {
-    pub fn from_path<P: AsRef<Path>>(path: P) -> Self {
-        Self { input: InputSource::Path(path.as_ref().to_path_buf()), operations: vec![], format: None }
-    }
-
-    pub fn resize(mut self, width: u32, height: u32) -> Self {
-        self.operations.push(Operation::Resize { width, height });
-        self
-    }
-
-    pub fn webp(mut self, quality: u8) -> Self {
-        self.format = Some(FormatOptions::WebP { quality });
-        self
-    }
-
-    // 2. Async Terminal Method
-    pub async fn to_vec_async(self) -> Result<(Vec<u8>, ImageInfo), SharpError> {
-        tokio::task::spawn_blocking(move || {
-            // Runs on background OS worker thread
-            self.execute_libvips_pipeline()
-        })
-        .await
-        .map_err(|_| SharpError::TaskCancelled)?
-    }
-
-    fn execute_libvips_pipeline(self) -> Result<(Vec<u8>, ImageInfo), SharpError> {
-        // Safe FFI calls into libvips C library...
-        todo!()
-    }
-}
-```
-
-### **Rust's Key Advantages Over Node.js `sharp`**
-1. **Dynamic Thread Scaling:** Tokio’s blocking thread pool auto-scales (up to 512 threads) vs Node's fixed 4-thread `libuv` default.
-2. **Zero-Copy Transfers:** Rust ownership semantics allow wrapping `libvips` C memory buffers directly into `Vec<u8>` without V8 garbage collection overhead.
-3. **Compile-Time Safety:** Rust's `Send + Sync` guarantees thread safety when moving image pipelines across async tasks.
+The blocking pool isn't enough on its own. It allows 512 threads by default, and libvips runs its own thread pool inside each one, so unbounded requests multiply memory. Before there was a limit, 64 concurrent thumbnails used 5 GB. Requests now wait for a turn without occupying a blocking thread: see `sharp-rs/src/limits.rs`.
 
 ---
 
-## 4. Key Differentiators to Implement in `sharp-rs`
+## 4. How It's Built
 
-1. **`libvips-sys-bundled` Crate**:
-   - Automatically check for system-installed `libvips` via `pkg-config`.
-   - If missing, auto-download pre-compiled static/dynamic `libvips` binaries during `cargo build` for standard targets (`x86_64-linux-gnu`, `aarch64-apple-darwin`, `x86_64-windows-msvc`).
-2. **Ergonomic Web Defaults**:
-   - Auto EXIF rotation (`rotate_from_exif()`).
-   - Sensible default WebP/AVIF/JPEG quality and chroma subsampling settings.
-3. **Web Framework Integrations**:
-   - Provide middleware / extractors for Axum, Actix-web, and Poem for instant image resizing microservices.
+| Part | Role |
+| :--- | :--- |
+| `sharp-rs-sys` | Hand-written FFI declarations and the build script that finds libvips. |
+| `sharp-rs/src/sharp.rs` | The public builder, which only records what to do. |
+| `sharp-rs/src/pipeline.rs` | Turns a builder into libvips calls, following sharp's rules for sizing, alpha and colour. |
+| `sharp-rs/src/vips.rs` | The only module that touches libvips directly, so the rest of the crate is safe Rust. |
+| `sharp-rs/src/limits.rs` | Limits how many pipelines run at once. |
+
+### Decisions Worth Knowing
+
+- **Bundled libvips is preferred to a system install.** It's the version everything was tested and fuzzed against. A system library is used with `default-features = false`.
+- **Input goes through `VipsSource`, not file names.** `vips_image_new_from_file` parses `photo[page=9].jpg` as load options. Sources treat paths as paths, and also can't return stale cached pixels.
+- **libvips owns a copy of input bytes.** Images and cached operations can outlive the call, so they mustn't borrow memory that Rust will free. It costs one copy of the compressed input.
+- **Output is copied into a `Vec`.** libvips allocates with GLib, so its buffer can't become a `Vec` without a copy. It's small next to decoding, so avoiding it isn't worth the extra unsafe code.
+- **The operation cache is off.** Every pipeline opens a new source, so nothing in it could ever be reused. It only held on to memory, about 150 MB in a loop.
+- **On Linux with glibc, there's one libvips thread per pipeline, and `malloc_trim` runs after each.** glibc fragments badly with more threads. Together these held about 150 MB instead of 1 GB under load, with the same throughput. Upscaling and CMYK conversion do lose speed, and `set_concurrency` is there for them.
+- **Image wrappers aren't `Send`.** A pipeline is built and dropped inside one blocking call, so the compiler can enforce that it never crosses threads.
+- **SVG is opt-in.** libvips' SVG parser corrupts the heap if two threads hit a malformed file at once, and a few kilobytes of nested SVG can overflow a worker thread's stack. The first is handled with a lock. The second can't be prevented from here, so SVG isn't accepted by default, unlike sharp.
+- **Only known formats reach a decoder.** The format is checked from the first bytes, before any parser runs, so a system libvips with ImageMagick or PDF support can't be reached by a crafted upload.
+- **Limits are checked from the header.** Width times height isn't enough: 16,000,000 x 16 passes a pixel limit but uses gigabytes in decoder buffers, and a 416 byte TIFF claiming 10,000 channels got processes killed.
 
 ---
 
-## 5. Technical Roadmap & Next Steps
+## 5. Status
 
-1. **Phase 1 (Foundation):** Build `libvips-sys-bundled` FFI crate + safe RAII `vips-core` wrapper (`vips_object_unref`).
-2. **Phase 2 (Ergonomics):** Build the `Sharp` builder struct with basic transforms (`resize`, `crop`, `rotate`, `webp`, `jpeg`, `png`).
-3. **Phase 3 (Async & Streaming):** Implement `to_vec_async()`, `to_file_async()`, and Tokio stream piping.
-4. **Phase 4 (Ecosystem):** Benchmarks vs Node `sharp` & `image-rs`, documentation, and Axum microservice templates.
+| Phase | State |
+| :--- | :--- |
+| Foundation: FFI crate, safe wrappers, bundled binaries | Done |
+| Ergonomics: builder, transforms, formats | Done |
+| Async and memory | Done, except streaming |
+| Hardening: comparison with sharp, hostile input, fuzzing, FFI review | Done |
+| Ecosystem: CI, benchmarks, docs | Done, but CI hasn't run on GitHub or Windows yet |
+
+`TODO.md` lists what's left, including web framework integrations and cancelling running pipelines.

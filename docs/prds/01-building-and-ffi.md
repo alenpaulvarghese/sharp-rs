@@ -1,5 +1,7 @@
 # PRD 01: Zero-Config Building & FFI (The Foundation)
 
+> **Historical.** This is the original plan, written before the code. Names and code samples here don't match what was built (for example `sharp-core`, `wrapper.h` and bindgen-generated bindings). See [`DESIGN.md`](../../DESIGN.md) for how it works now.
+
 ## 1. Goal
 To build a **zero-config** C-FFI crate (`libvips-sys`) for `libvips`. 
 

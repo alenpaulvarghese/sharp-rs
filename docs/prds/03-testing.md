@@ -1,5 +1,7 @@
 # PRD 03: Testing FFI and Detecting Memory Leaks
 
+> **Historical.** This is the original plan, written before the code. Names and code samples here don't match what was built (for example `sharp-core`, `wrapper.h` and bindgen-generated bindings). See [`DESIGN.md`](../../DESIGN.md) for how it works now.
+
 ## 1. Goal
 To build a robust testing strategy for our `unsafe` FFI bindings. Since we are calling C code, standard Rust tests aren't always enough to catch things like memory leaks or segmentation faults. We need to learn how to test these specific edge cases safely.
 

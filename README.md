@@ -39,20 +39,23 @@ Output keeps sharp's defaults: 8-bit sRGB with metadata stripped, and the same e
 
 ## Memory
 
-Peak memory while making a 800px JPEG from a 24-megapixel image, measured on an Apple M-series Mac (median of 5 runs). Node's figures include about 60 MB for the runtime.
+Peak memory and time for a 24-megapixel image on an Apple Silicon Mac, median of 5 runs. See [`bench/`](bench/README.md) for all the results, including Linux, and how to read them fairly.
 
-| Input | sharp-rs | Node sharp |
-| :--- | ---: | ---: |
-| JPEG | 35 MB | 84 MB |
-| WebP | 31 MB | 79 MB |
-| PNG | 66 MB | 121 MB |
-| 64 JPEGs at once | 122 MB | 195 MB |
+| | sharp-rs | [image-rs](https://github.com/image-rs/image) | Node sharp |
+| :--- | ---: | ---: | ---: |
+| JPEG to 800 px JPEG | 35 MB, 0.07 s | 137 MB, 0.23 s | 83 MB, 0.07 s |
+| WebP to 800 px JPEG | 31 MB, 0.33 s | 181 MB, 0.78 s | 79 MB, 0.33 s |
+| PNG to 800 px JPEG | 73 MB, 0.24 s | 130 MB, 0.30 s | 121 MB, 0.26 s |
+| 64 JPEG thumbnails at once | 111 MB, 1.07 s | 520 MB, 4.54 s | 197 MB, 1.25 s |
+| PNG to full-size JPEG | 181 MB, 0.25 s | 157 MB, 0.40 s | 226 MB, 0.25 s |
+
+Node's figures include about 60 MB for the runtime. image-rs JPEGs are about 70% larger at the same quality number, so its output isn't directly comparable.
 
 Most of this comes from decoding at a reduced size, which works for JPEG, WebP and SVG when the resize comes before any `extract`, and from reading pixels top to bottom instead of holding the whole image. Operations that need random access (`rotate`, `flip`, `auto_orient`) hold the image in memory, so put them after a `resize` where you can.
 
 Three settings control memory further:
 
-- **`set_max_pipelines(n)`** limits how many images are processed at once, and others wait their turn. The default is 4. This is the main lever: at 64 concurrent requests, 1 uses 37 MB, 4 uses 122 MB and 16 uses 364 MB, while throughput stops improving at around 8.
+- **`set_max_pipelines(n)`** limits how many images are processed at once, and others wait their turn. The default is 4. This is the main lever: at 64 concurrent requests, 1 uses about 40 MB, 4 about 110 MB and 16 about 360 MB, while throughput stops improving at around 8.
 - **`set_concurrency(n)`** sets libvips' threads per pipeline. The default is the number of cores, or 1 on Linux with glibc, which fragments memory with more threads. Large upscales and CMYK conversion run two to three times faster with 4 threads.
 - **`limit_input_pixels(n)`** rejects oversized images from their header, before decoding. The default is 16383 x 16383, the same as sharp.
 
@@ -124,6 +127,10 @@ COPY target/release/app target/release/libvips-cpp.so.8.18.7 /app/
 ```
 
 On Linux the library also needs `libstdc++` at runtime. Most glibc images include it; on Alpine, run `apk add libstdc++`.
+
+## Contributing
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md), and [`DESIGN.md`](DESIGN.md) for how it works and why.
 
 ## License
 

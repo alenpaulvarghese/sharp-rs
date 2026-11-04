@@ -1,0 +1,14 @@
+# Compares sharp-rs with image-rs and Node's sharp. Outside the workspace, so that
+# image-rs never becomes a dependency of the library. See README.md.
+[package]
+name = "sharp-rs-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "rayon"] }
+sharp-rs = { path = "../sharp-rs" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[workspace]

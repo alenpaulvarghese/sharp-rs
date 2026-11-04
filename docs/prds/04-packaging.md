@@ -1,5 +1,7 @@
 # PRD 04: Packaging and Workspaces
 
+> **Historical.** This is the original plan, written before the code. Names and code samples here don't match what was built (for example `sharp-core`, `wrapper.h` and bindgen-generated bindings). See [`DESIGN.md`](../../DESIGN.md) for how it works now.
+
 ## 1. Goal
 To organize `sharp-rs` into a professional, publishable Rust project using Cargo Workspaces, and to set up feature flags for opt-in functionality (like web framework integration).
 

@@ -1,5 +1,7 @@
 # PRD 02: Internals, RAII, and Lifetimes
 
+> **Historical.** This is the original plan, written before the code. Names and code samples here don't match what was built (for example `sharp-core`, `wrapper.h` and bindgen-generated bindings). See [`DESIGN.md`](../../DESIGN.md) for how it works now.
+
 ## 1. Goal
 To safely wrap a few core `unsafe` C functions from `libvips-sys` into idiomatic Rust structs. We will learn how to manage C memory manually using Rust's `Drop` trait (RAII) and lifetimes to guarantee zero memory leaks.
 

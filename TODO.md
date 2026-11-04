@@ -1,11 +1,18 @@
 # `sharp-rs` Project TODO & Roadmap
 
-This document outlines all the remaining features required to bring `sharp-rs` up to feature parity with the core functionalities of Node's `sharp` library as defined in our initial project brief.
+What's left to do. See `DESIGN.md` for what's been built and why.
 
-## Phase 4: Ergonomics & Web Integrations
-- `[ ]` **Axum Integration**: Create an optional Cargo feature (`features = ["axum"]`) that provides Axum Extractors and Responses for instant image resizing in web microservices.
-- `[ ]` **Benchmarks**: Create a robust `benches/` directory comparing memory consumption and speed against `image-rs`.
+## Before Publishing
+
+- `[ ]` Push and get CI passing, especially Windows, which has only been compile-checked.
+- `[ ]` Publish `sharp-rs-sys`, then `sharp-rs`, and update the README's install instructions.
+
+## Web Integrations
+
+- `[ ]` **Axum Integration**: an optional `axum` feature with extractors and responses for image resizing in web services.
 
 ## Future / Advanced
+
 - `[ ]` Streams (Piping Tokio `AsyncRead`/`AsyncWrite` streams directly into `libvips`).
 - `[ ]` Cancellation or timeouts for running pipelines (`vips_image_set_kill`).
+- `[ ]` Metadata in output (`keep`), arbitrary rotation angles and animated output.

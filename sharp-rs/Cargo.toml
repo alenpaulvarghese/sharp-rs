@@ -10,7 +10,7 @@ rust-version = "1.88"
 keywords = ["image", "resize", "libvips", "sharp", "thumbnail"]
 categories = ["multimedia::images", "api-bindings"]
 # The test suites hold about a megabyte of fixtures, which users don't need.
-include = ["src/**", "Cargo.toml", "LICENSE"]
+include = ["src/**", "examples/**", "Cargo.toml", "LICENSE"]
 
 [dependencies]
 sharp-rs-sys = { path = "../sharp-rs-sys", version = "0.1.0", default-features = false }
