@@ -25,6 +25,8 @@ interlaced.png	png	63	47	1
 p3.png	png	64	48	1
 1x1.png	png	1	1	1
 tall.png	png	1	200	1
+over-buffer.png	png	8	1300	1
+over-buffer.jpg	jpeg	16	1300	1
 wide.png	png	200	1	1
 photo.webp	webp	320	240	1
 alpha.webp	webp	64	48	1

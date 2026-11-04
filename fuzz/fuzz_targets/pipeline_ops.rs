@@ -347,16 +347,9 @@ fn check_output(bytes: &[u8], format: Format, size: Option<model::Size>, describ
     match Sharp::from_bytes(bytes.to_vec()).metadata() {
         Ok(meta) => {
             let agrees = (meta.width, meta.height) == (width, height);
-            // Known finding F1: AVIF output keeps an irot/imir transform derived from
-            // the input's EXIF orientation although the pipeline asked for no metadata,
-            // so a decoder reads it back transposed. Skipped unless FUZZ_STRICT is set,
-            // so the fuzzer can keep looking for other bugs.
-            let known_f1 = format == Format::Avif
-                && (meta.width, meta.height) == (height, width)
-                && std::env::var_os("FUZZ_STRICT").is_none();
             assert!(
-                agrees || known_f1,
-                "metadata {}x{} disagrees with the header {width}x{height} (AVIF orientation leak?)\n{}",
+                agrees,
+                "metadata {}x{} disagrees with the header {width}x{height}\n{}",
                 meta.width,
                 meta.height,
                 describe()

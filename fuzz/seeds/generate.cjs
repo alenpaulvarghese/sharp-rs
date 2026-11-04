@@ -64,6 +64,10 @@ async function add(file, kind, image, orientation = 1) {
   await add('p3.png', 'png', raw(64, 48, 3).withIccProfile('p3').png());
   await add('1x1.png', 'png', raw(1, 1, 4).png());
   await add('tall.png', 'png', raw(1, 200, 4).png());
+  // Taller than libvips' sequential read buffer (about 1024 lines), the only way
+  // to reach out of order read errors. Narrow, so they stay small and fast.
+  await add('over-buffer.png', 'png', raw(8, 1300, 3).png());
+  await add('over-buffer.jpg', 'jpeg', raw(16, 1300, 3).jpeg());
   await add('wide.png', 'png', raw(200, 1, 3).png());
 
   // WebP, AVIF, GIF, TIFF.

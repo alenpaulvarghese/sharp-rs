@@ -702,6 +702,24 @@ mod memory {
         assert_eq!(dimensions(source().flop().extract(0, 40, 32, 24)), (32, 24));
     }
 
+    /// libvips only reports an out of order read once an image is taller than its
+    /// sequential read buffer, so a small image can't catch this going wrong.
+    #[test]
+    fn large_images_can_be_turned_and_flipped_after_sequential_decoding() {
+        let png = rgb_png(16, 1500, |x, y| [x as u8, (y / 8) as u8, 0]);
+        let jpeg = Sharp::from_bytes(png.clone()).jpeg().to_vec().unwrap();
+        for source in [png, jpeg] {
+            let image = || Sharp::from_bytes(source.clone());
+            assert_eq!(dimensions(image().rotate(Angle::D90)), (1500, 16));
+            assert_eq!(dimensions(image().rotate(Angle::D180)), (16, 1500));
+            assert_eq!(dimensions(image().rotate(Angle::D270)), (1500, 16));
+            assert_eq!(dimensions(image().flip()), (16, 1500));
+            assert_eq!(dimensions(image().flop().flip()), (16, 1500));
+            assert_eq!(dimensions(image().extract(0, 1000, 16, 400).flip()), (16, 400));
+            assert_eq!(dimensions(image().resize_height(1200).rotate(Angle::D90)), (1200, 13));
+        }
+    }
+
     #[test]
     fn shrink_on_load_accounts_for_rotation_from_exif() {
         // 40x20 stored and 20x40 once upright. Node's sharp gives (2, 5) here too:

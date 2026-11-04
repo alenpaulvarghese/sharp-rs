@@ -187,7 +187,9 @@ fn resize_point(
             }
             let s = cap(rw as f64 / wf);
             let (ow, oh) = scaled(s);
-            let ow = if woe { ow } else { Range::exact(rw) };
+            // The requested side stays exact unless nothing pads it: `Contain` extends the
+            // canvas to it, as Node's sharp does, even under `without_enlargement`.
+            let ow = if woe && fit != Fit::Contain { ow } else { Range::exact(rw) };
             (Size { w: ow, h: oh }, (ow.hi, oh.hi))
         }
         (None, Some(rh)) => {
@@ -198,7 +200,7 @@ fn resize_point(
             }
             let s = cap(rh as f64 / hf);
             let (ow, oh) = scaled(s);
-            let oh = if woe { oh } else { Range::exact(rh) };
+            let oh = if woe && fit != Fit::Contain { oh } else { Range::exact(rh) };
             (Size { w: ow, h: oh }, (ow.hi, oh.hi))
         }
         (None, None) => (Size::exact(w, h), (w, h)),
