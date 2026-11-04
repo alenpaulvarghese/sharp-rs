@@ -73,7 +73,7 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
         for op in &sharp.ops {
             stream = apply(stream, op, sharp)?;
         }
-        stream.image.into_srgb()?.encode(&save_string)
+        stream.image.into_srgb()?.without_orientation()?.encode(&save_string)
     });
     release_freed_memory();
     output

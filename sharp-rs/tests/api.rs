@@ -333,6 +333,20 @@ mod output {
         assert_eq!(Sharp::from_bytes(output).metadata().unwrap().orientation, None);
     }
 
+    /// AVIF stores orientation as a transform decoders apply, so a kept tag would
+    /// show an upright image sideways and undo the caller's own rotation.
+    #[test]
+    fn avif_output_does_not_keep_the_input_orientation() {
+        let source = || Sharp::from_path(fixture("orientation-6.jpg"));
+        let read_back = |output: Vec<u8>| {
+            let pixels = decode_png(&Sharp::from_bytes(output).auto_orient().png().to_vec().unwrap());
+            (pixels.width, pixels.height)
+        };
+        assert_eq!(read_back(source().avif().to_vec().unwrap()), (40, 20));
+        assert_eq!(read_back(source().rotate(Angle::D90).avif().to_vec().unwrap()), (20, 40));
+        assert_eq!(read_back(source().auto_orient().avif().to_vec().unwrap()), (20, 40));
+    }
+
     #[test]
     fn to_file_chooses_the_format_from_the_extension() {
         for (name, format) in [("a.jpg", "jpeg"), ("a.JPEG", "jpeg"), ("a.png", "png"), ("a.webp", "webp"), ("a.avif", "heif")] {

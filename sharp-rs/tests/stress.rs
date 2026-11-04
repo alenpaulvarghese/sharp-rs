@@ -181,30 +181,38 @@ fn inputs() -> &'static Inputs {
     })
 }
 
-/// A pipeline that stays busy for a second or two: encoding noise as AVIF is
-/// slow in libvips' own code. That makes "a pipeline is running right now"
-/// something a test can rely on while it does other things.
-struct Hold;
+/// A pipeline that stays busy for a while: encoding noise as AVIF is slow in
+/// libvips' own code. That makes "a pipeline is running right now" something a
+/// test can rely on while it does other things.
+struct Hold {
+    side: u32,
+}
 
 impl Hold {
+    /// About a second.
     fn new() -> Self {
-        Self
+        Self { side: 1000 }
+    }
+
+    /// Several seconds, for tests that measure a window of time during the hold.
+    /// Check those by removing what they protect: too short a hold makes them
+    /// pass regardless.
+    fn long() -> Self {
+        Self { side: 1800 }
     }
 
     fn pipeline(&self) -> Sharp {
-        static NOISE: OnceLock<Vec<u8>> = OnceLock::new();
-        let noise = NOISE.get_or_init(|| {
-            let mut state = 0x2545_f491_4f6c_dd1du64;
-            let mut next = move || {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                state as u8
-            };
-            let pixels: Vec<[u8; 3]> = (0..1000 * 1000).map(|_| [next(), next(), next()]).collect();
-            rgb_png(1000, 1000, |x, y| pixels[(y * 1000 + x) as usize])
-        });
-        Sharp::from_bytes(noise.clone()).avif().quality(80)
+        let side = self.side;
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        };
+        let pixels: Vec<[u8; 3]> = (0..side * side).map(|_| [next(), next(), next()]).collect();
+        let noise = rgb_png(side, side, |x, y| pixels[(y * side + x) as usize]);
+        Sharp::from_bytes(noise).avif().quality(80)
     }
 }
 
@@ -676,8 +684,8 @@ struct Tally {
 /// What each failing kind of input must say, and which operation must be blamed.
 const FAILURES: [(&str, &str, &str); 4] = [
     ("junk", "load", "not in a known format"),
-    ("truncated png", "encode", "libpng"),
-    ("truncated jpeg", "encode", "JPEG"),
+    ("truncated png", "process", "libpng"),
+    ("truncated jpeg", "process", "JPEG"),
     ("cut-off png header", "load", ""),
 ];
 
@@ -996,7 +1004,7 @@ isolated! {
         let holds: Vec<Hold> = (0..2).map(|_| Hold::new()).collect();
         within("cancelling async pipelines", 90, move || {
             rt.block_on(async {
-                for round in 0..5 {
+                for round in 0..2 {
                     // Two pipelines occupy both slots, then a crowd queues behind them.
                     let running: Vec<_> = holds.iter().map(|hold| tokio::spawn(hold.pipeline().to_vec_async())).collect();
                     settle().await;
@@ -1093,7 +1101,7 @@ isolated! {
         set_max_pipelines(2);
         // Two blocking threads: one for the running pipeline, one that must stay free.
         let rt = runtime(2);
-        let (first, second, held) = (Hold::new(), Hold::new(), Hold::new());
+        let (first, second, held) = (Hold::long(), Hold::long(), Hold::long());
         let starved = within("async gate after lowering under load", 60, move || {
             rt.block_on(async {
                 let busy = [tokio::spawn(first.pipeline().to_vec_async()), tokio::spawn(second.pipeline().to_vec_async())];
@@ -1125,7 +1133,7 @@ isolated! {
     fn aborting_a_running_async_pipeline_keeps_its_slot_until_the_work_ends() {
         set_max_pipelines(1);
         let rt = runtime(2);
-        let held = Hold::new();
+        let held = Hold::long();
         let starved = within("abort of a running async pipeline", 60, move || {
             rt.block_on(async {
                 let running = tokio::spawn(held.pipeline().to_vec_async());

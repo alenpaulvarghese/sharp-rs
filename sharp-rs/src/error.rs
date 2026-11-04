@@ -18,7 +18,8 @@ pub enum SharpError {
     },
     /// libvips failed.
     Vips {
-        /// The operation that failed, such as `resize`. This is always accurate.
+        /// The operation that failed. This is always accurate. Pixels are computed
+        /// on demand, so `process` covers decoding, resizing and encoding.
         operation: &'static str,
         /// libvips' description of the problem. libvips keeps one error buffer
         /// per process, so when pipelines fail at the same moment this can

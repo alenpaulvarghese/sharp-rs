@@ -2161,7 +2161,6 @@ mod side_effects {
     // overflow also print "GLib-GObject-CRITICAL". Node's sharp silences
     // these with its own log handler.
     #[test]
-    #[ignore = "BUG: libvips writes warnings to the process's stderr for bad input"]
     fn bad_input_does_not_write_to_stderr() {
         let files = vec![
             ("zero width".to_string(), png_claiming(0, 10, 8, 2)),
@@ -2174,7 +2173,6 @@ mod side_effects {
     }
 
     #[test]
-    #[ignore = "BUG: sizes that overflow libvips print GLib-GObject-CRITICAL to stderr"]
     fn overflowing_sizes_do_not_write_to_stderr() {
         let outcome = Attack::bytes("png", &solid_png(8, 8), &["ops=resize:2147483647x2147483647", "fmt=png"]).run();
         outcome.assert_survived();
@@ -2184,7 +2182,6 @@ mod side_effects {
     // libvips reports problems in headers as warnings and then fails without
     // an error message, so the error carries no reason.
     #[test]
-    #[ignore = "BUG: some load errors say only \"libvips gave no details\""]
     fn load_errors_say_what_is_wrong() {
         for (name, bytes) in [
             ("zero width png", png_claiming(0, 10, 8, 2)),

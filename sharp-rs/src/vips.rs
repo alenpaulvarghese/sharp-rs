@@ -3,6 +3,7 @@
 
 use crate::error::{Result, SharpError};
 use libvips_sys::*;
+use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -10,6 +11,26 @@ use std::sync::OnceLock;
 
 /// Terminates the variable argument list of a libvips call.
 const END: *const c_char = null();
+
+thread_local! {
+    /// The last message libvips logged on this thread. Some loaders only explain a
+    /// failure in a log message, and this one can't be taken by another pipeline.
+    static LAST_LOG_MESSAGE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+unsafe extern "C" fn remember_log_message(
+    _domain: *const c_char,
+    _level: c_int,
+    message: *const c_char,
+    _user_data: *mut c_void,
+) {
+    if message.is_null() {
+        return;
+    }
+    let message = CStr::from_ptr(message).to_string_lossy().into_owned();
+    // `try_with` because this can be called while a thread is shutting down.
+    let _ = LAST_LOG_MESSAGE.try_with(|last| *last.borrow_mut() = Some(message));
+}
 
 fn init() -> Result<()> {
     static INIT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
@@ -22,6 +43,13 @@ fn init() -> Result<()> {
         vips_cache_set_max(0);
         vips_cache_set_max_mem(0);
         vips_cache_set_max_files(0);
+
+        // A library mustn't write to the application's stderr. These domains cover
+        // libvips and the GLib code underneath it.
+        let levels = G_LOG_LEVEL_CRITICAL | G_LOG_LEVEL_WARNING | G_LOG_LEVEL_MESSAGE | G_LOG_LEVEL_INFO;
+        for domain in [c"VIPS", c"GLib", c"GLib-GObject", c"GLib-GIO"] {
+            g_log_set_handler(domain.as_ptr(), levels, remember_log_message, null_mut());
+        }
 
         // glibc's allocator fragments badly with many threads. In a mixed server
         // load, one thread held a third of the memory for the same throughput.
@@ -61,6 +89,7 @@ pub(crate) fn with_vips<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
     }
 
     init()?;
+    LAST_LOG_MESSAGE.with(|last| *last.borrow_mut() = None);
     let _shutdown = ThreadShutdown;
     work()
 }
@@ -81,20 +110,22 @@ pub(crate) fn release_freed_memory() {
 /// Takes libvips' error text. The buffer is shared by the whole process, so a
 /// pipeline failing at the same moment may already have taken this one's text.
 fn take_error() -> String {
-    const NO_DETAILS: &str = "libvips gave no details";
-    unsafe {
+    let message = unsafe {
         let buffer = vips_error_buffer_copy();
         if buffer.is_null() {
-            return NO_DETAILS.to_string();
-        }
-        let message = CStr::from_ptr(buffer).to_string_lossy().trim().to_string();
-        g_free(buffer as *mut c_void);
-        if message.is_empty() {
-            NO_DETAILS.to_string()
+            String::new()
         } else {
+            let message = CStr::from_ptr(buffer).to_string_lossy().trim().to_string();
+            g_free(buffer as *mut c_void);
             message
         }
+    };
+    if !message.is_empty() {
+        return message;
     }
+    LAST_LOG_MESSAGE
+        .with(|last| last.borrow_mut().take())
+        .unwrap_or_else(|| "libvips gave no details".to_string())
 }
 
 fn vips_error(operation: &'static str) -> SharpError {
@@ -433,7 +464,20 @@ impl Image {
         })
     }
 
-    /// Encodes to a libvips save string such as `.jpg[Q=80]`.
+    /// Removes the EXIF orientation. `keep=none` doesn't stop the AVIF encoder from
+    /// writing it, which would make decoders turn the image a second time.
+    pub(crate) fn without_orientation(self) -> Result<Self> {
+        if self.orientation().is_none() {
+            return Ok(self);
+        }
+        // Metadata changes need a new image, as others may be sharing this one.
+        let copy = operation("copy", |out| unsafe { vips_copy(self.ptr, out, END) })?;
+        unsafe { vips_image_remove(copy.ptr, c"orientation".as_ptr()) };
+        Ok(copy)
+    }
+
+    /// Encodes to a libvips save string such as `.jpg[Q=80]`. Pixels are computed as
+    /// they're written, so this is also where decoding and resizing failures appear.
     pub(crate) fn encode(&self, save_string: &CStr) -> Result<Vec<u8>> {
         let mut buffer: *mut c_void = null_mut();
         let mut length = 0;
@@ -446,7 +490,7 @@ impl Image {
                 END,
             );
             if status != 0 || buffer.is_null() {
-                return Err(vips_error("encode"));
+                return Err(vips_error("process"));
             }
             let bytes = std::slice::from_raw_parts(buffer as *const u8, length).to_vec();
             g_free(buffer);

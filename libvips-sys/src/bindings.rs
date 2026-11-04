@@ -30,6 +30,19 @@ pub type VipsArea = _VipsArea;
 pub type VipsBlob = VipsArea;
 pub type VipsArrayDouble = VipsArea;
 
+pub type GLogFunc = unsafe extern "C" fn(
+    log_domain: *const ::std::os::raw::c_char,
+    log_level: ::std::os::raw::c_int,
+    message: *const ::std::os::raw::c_char,
+    user_data: *mut ::std::os::raw::c_void,
+);
+
+// GLogLevelFlags
+pub const G_LOG_LEVEL_CRITICAL: ::std::os::raw::c_int = 1 << 3;
+pub const G_LOG_LEVEL_WARNING: ::std::os::raw::c_int = 1 << 4;
+pub const G_LOG_LEVEL_MESSAGE: ::std::os::raw::c_int = 1 << 5;
+pub const G_LOG_LEVEL_INFO: ::std::os::raw::c_int = 1 << 6;
+
 // VipsAngle
 pub const VIPS_ANGLE_D90: ::std::os::raw::c_int = 1;
 pub const VIPS_ANGLE_D180: ::std::os::raw::c_int = 2;
@@ -69,6 +82,13 @@ extern "C" {
     pub fn g_type_from_name(name: *const ::std::os::raw::c_char) -> GType;
     pub fn vips_nickname_find(type_: GType) -> *const ::std::os::raw::c_char;
 
+    pub fn g_log_set_handler(
+        log_domain: *const ::std::os::raw::c_char,
+        log_levels: ::std::os::raw::c_int,
+        log_func: GLogFunc,
+        user_data: *mut ::std::os::raw::c_void,
+    ) -> ::std::os::raw::c_uint;
+
     // Errors
     pub fn vips_error_buffer_copy() -> *mut ::std::os::raw::c_char;
 
@@ -93,6 +113,12 @@ extern "C" {
     ) -> *mut VipsImage;
 
     pub fn vips_image_copy_memory(image: *mut VipsImage) -> *mut VipsImage;
+
+    pub fn vips_image_remove(
+        image: *mut VipsImage,
+        name: *const ::std::os::raw::c_char,
+    ) -> gboolean;
+    pub fn vips_copy(in_: *mut VipsImage, out: *mut *mut VipsImage, ...) -> ::std::os::raw::c_int;
 
     // Image Output
     pub fn vips_image_write_to_buffer(
