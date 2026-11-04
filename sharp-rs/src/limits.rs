@@ -19,7 +19,10 @@ struct GateState {
 
 impl Gate {
     fn new(limit: usize) -> Self {
-        Self { state: Mutex::new(GateState { active: 0, limit }), freed: Condvar::new() }
+        Self {
+            state: Mutex::new(GateState { active: 0, limit }),
+            freed: Condvar::new(),
+        }
     }
 
     fn acquire(&self) -> Permit<'_> {
@@ -83,7 +86,11 @@ pub(crate) struct AsyncPermit {
 impl Drop for AsyncPermit {
     fn drop(&mut self) {
         // A panic elsewhere mustn't turn every later release into another one.
-        let mut debt = self.gate.debt.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut debt = self
+            .gate
+            .debt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let permit = self.permit.take().expect("taken only here");
         if *debt > 0 {
             *debt -= 1;
@@ -95,12 +102,22 @@ impl Drop for AsyncPermit {
 #[cfg(feature = "tokio")]
 impl AsyncGate {
     fn new(limit: usize) -> Self {
-        Self { semaphore: tokio::sync::Semaphore::new(limit), debt: Mutex::new(0) }
+        Self {
+            semaphore: tokio::sync::Semaphore::new(limit),
+            debt: Mutex::new(0),
+        }
     }
 
     pub(crate) async fn acquire(&'static self) -> AsyncPermit {
-        let permit = self.semaphore.acquire().await.expect("this semaphore is never closed");
-        AsyncPermit { permit: Some(permit), gate: self }
+        let permit = self
+            .semaphore
+            .acquire()
+            .await
+            .expect("this semaphore is never closed");
+        AsyncPermit {
+            permit: Some(permit),
+            gate: self,
+        }
     }
 
     fn resize(&self, debt: &mut usize, previous: usize, limit: usize) {
@@ -131,7 +148,10 @@ pub fn set_max_pipelines(limit: usize) {
     {
         // Held across both updates so that concurrent calls stay consistent.
         let limit = limit.min(tokio::sync::Semaphore::MAX_PERMITS);
-        let mut debt = ASYNC_PIPELINES.debt.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut debt = ASYNC_PIPELINES
+            .debt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let previous = PIPELINES.set_limit(limit);
         ASYNC_PIPELINES.resize(&mut debt, previous, limit);
     }
@@ -202,7 +222,12 @@ mod tests {
         #[tokio::test]
         async fn lowering_while_permits_are_in_use_takes_effect_as_they_return() {
             let gate = gate(4);
-            let permits = [gate.acquire().await, gate.acquire().await, gate.acquire().await, gate.acquire().await];
+            let permits = [
+                gate.acquire().await,
+                gate.acquire().await,
+                gate.acquire().await,
+                gate.acquire().await,
+            ];
             gate.resize(&mut gate.debt.lock().unwrap(), 4, 1);
             drop(permits);
             assert_eq!(gate.semaphore.available_permits(), 1);
@@ -211,7 +236,12 @@ mod tests {
         #[tokio::test]
         async fn raising_repays_debt_before_adding_permits() {
             let gate = gate(4);
-            let permits = [gate.acquire().await, gate.acquire().await, gate.acquire().await, gate.acquire().await];
+            let permits = [
+                gate.acquire().await,
+                gate.acquire().await,
+                gate.acquire().await,
+                gate.acquire().await,
+            ];
             gate.resize(&mut gate.debt.lock().unwrap(), 4, 1);
             gate.resize(&mut gate.debt.lock().unwrap(), 1, 3);
             drop(permits);

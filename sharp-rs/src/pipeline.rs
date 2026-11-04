@@ -44,7 +44,10 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
     let output = with_vips(|| {
         let Opened { source, _svg_lock } = open(sharp)?;
         let base_options = load_options(sharp);
-        let input = Image::load(&source, &CString::new(base_options.as_str()).expect("no NUL bytes"))?;
+        let input = Image::load(
+            &source,
+            &CString::new(base_options.as_str()).expect("no NUL bytes"),
+        )?;
         check_input_limits(&input, sharp)?;
         let format = match sharp.format.or(preferred) {
             Some(format) => format,
@@ -52,7 +55,10 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
         };
         let save_string = save_string(format, sharp.quality)?;
 
-        let orientation = input.orientation().filter(|_| sharp.auto_orient).filter(|o| *o > 1);
+        let orientation = input
+            .orientation()
+            .filter(|_| sharp.auto_orient)
+            .filter(|o| *o > 1);
         let input = match shrink_on_load_option(&input, orientation, sharp)? {
             Some(shrink) => {
                 let options = format!("{base_options},{shrink}");
@@ -64,7 +70,10 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
             None => input,
         };
 
-        let mut stream = Stream { image: input, sequential: true };
+        let mut stream = Stream {
+            image: input,
+            sequential: true,
+        };
         if orientation.is_some() {
             stream.prepare_random_access()?;
             stream.image = stream.image.auto_orient()?;
@@ -90,7 +99,12 @@ pub(crate) fn metadata(sharp: &Sharp) -> Result<Metadata> {
         let Opened { source, _svg_lock } = open(sharp)?;
         let image = Image::load(&source, c"")?;
         Ok(Metadata {
-            format: image.loader().as_deref().map(format_name).unwrap_or_default().to_string(),
+            format: image
+                .loader()
+                .as_deref()
+                .map(format_name)
+                .unwrap_or_default()
+                .to_string(),
             width: image.width() as u32,
             height: image.height() as u32,
             channels: image.bands() as u32,
@@ -104,7 +118,10 @@ pub(crate) fn metadata(sharp: &Sharp) -> Result<Metadata> {
 fn check_input_limits(image: &Image, sharp: &Sharp) -> Result<()> {
     let (channels, channel_limit) = (image.bands() as u32, sharp.limit_input_channels);
     if channel_limit > 0 && channels > channel_limit {
-        return Err(SharpError::TooManyChannels { channels, limit: channel_limit });
+        return Err(SharpError::TooManyChannels {
+            channels,
+            limit: channel_limit,
+        });
     }
 
     let limit = sharp.limit_input_pixels;
@@ -113,7 +130,11 @@ fn check_input_limits(image: &Image, sharp: &Sharp) -> Result<()> {
     }
     let (width, height) = (image.width() as u32, image.height() as u32);
     if width.max(height) > MAX_INPUT_DIMENSION {
-        return Err(SharpError::InputDimensionsTooLarge { width, height, limit: MAX_INPUT_DIMENSION });
+        return Err(SharpError::InputDimensionsTooLarge {
+            width,
+            height,
+            limit: MAX_INPUT_DIMENSION,
+        });
     }
     let pixels = u64::from(width) * u64::from(height);
     if pixels > limit {
@@ -169,7 +190,9 @@ fn open(sharp: &Sharp) -> Result<Opened> {
     let source = match &sharp.input {
         Input::Path(path) => Source::from_path(path)?,
         Input::Bytes(bytes) if bytes.is_empty() => {
-            return Err(SharpError::InvalidArgument("input buffer is empty".to_string()));
+            return Err(SharpError::InvalidArgument(
+                "input buffer is empty".to_string(),
+            ));
         }
         Input::Bytes(bytes) => Source::from_bytes(bytes)?,
     };
@@ -181,7 +204,9 @@ fn open(sharp: &Sharp) -> Result<Opened> {
     } else if ACCEPTED_FORMATS.contains(&format) {
         None
     } else {
-        return Err(SharpError::UnsupportedInput { format: format.to_string() });
+        return Err(SharpError::UnsupportedInput {
+            format: format.to_string(),
+        });
     };
     Ok(Opened { source, _svg_lock })
 }
@@ -212,7 +237,12 @@ fn validate(sharp: &Sharp) -> Result<()> {
                 }
                 check_coordinates(&[width.unwrap_or(1), height.unwrap_or(1)])?;
             }
-            Op::Extract { left, top, width, height } => {
+            Op::Extract {
+                left,
+                top,
+                width,
+                height,
+            } => {
                 if width == 0 || height == 0 {
                     return invalid("extract dimensions must be greater than zero".to_string());
                 }
@@ -259,7 +289,10 @@ fn input_format(image: &Image) -> Result<Format> {
 fn save_string(format: Format, quality: Option<u8>) -> Result<CString> {
     let quality_or = |default: u8| quality.unwrap_or(default);
     let save_string = match format {
-        Format::Jpeg => format!(".jpg[Q={},subsample-mode=on,optimize-coding=true,keep=none]", quality_or(80)),
+        Format::Jpeg => format!(
+            ".jpg[Q={},subsample-mode=on,optimize-coding=true,keep=none]",
+            quality_or(80)
+        ),
         Format::Webp => format!(".webp[Q={},keep=none]", quality_or(80)),
         Format::Avif => format!(".avif[Q={},subsample-mode=off,keep=none]", quality_or(50)),
         Format::Png if quality.is_some() => {
@@ -341,7 +374,11 @@ fn shrink_on_load_option(
                 1
             };
             // libjpeg has rounding errors when shrinking by exactly the factor.
-            let factor = if factor > 1 && shrink as i32 == factor { factor / 2 } else { factor };
+            let factor = if factor > 1 && shrink as i32 == factor {
+                factor / 2
+            } else {
+                factor
+            };
             (factor > 1).then(|| format!("shrink={factor}"))
         }
         "webp" => (shrink > 1.0).then(|| format!("scale={}", 1.0 / shrink)),
@@ -360,7 +397,12 @@ fn shrink_on_load_option(
 fn apply(mut stream: Stream, op: &Op, sharp: &Sharp) -> Result<Stream> {
     stream.image = match *op {
         Op::Resize(resize) => apply_resize(stream.image, resize, sharp)?,
-        Op::Extract { left, top, width, height } => {
+        Op::Extract {
+            left,
+            top,
+            width,
+            height,
+        } => {
             let image = &stream.image;
             // Checked here because libvips' error text is unreliable under concurrency.
             if u64::from(left) + u64::from(width) > image.width() as u64
@@ -421,7 +463,8 @@ fn apply_resize(image: Image, resize: Resize, sharp: &Sharp) -> Result<Image> {
     }
     match sharp.fit {
         Fit::Cover => {
-            let (crop_width, crop_height) = (resized.width().min(width), resized.height().min(height));
+            let (crop_width, crop_height) =
+                (resized.width().min(width), resized.height().min(height));
             let left = (resized.width() - crop_width + 1) / 2;
             let top = (resized.height() - crop_height + 1) / 2;
             resized.extract(left, top, crop_width, crop_height)
@@ -435,14 +478,24 @@ fn embed(image: Image, width: i32, height: i32, background: Color) -> Result<Ima
     let (image, colour) = apply_background(image, background)?;
     let left = (width - image.width()) / 2;
     let top = (height - image.height()) / 2;
-    image.embed(left, top, width.max(image.width()), height.max(image.height()), &colour)
+    image.embed(
+        left,
+        top,
+        width.max(image.width()),
+        height.max(image.height()),
+        &colour,
+    )
 }
 
 /// Adds an alpha channel if `background` needs one, and returns the background
 /// with one value per band of the returned image.
 fn apply_background(image: Image, background: Color) -> Result<(Image, Vec<f64>)> {
     let multiplier = if image.is_16_bit() { 256.0 } else { 1.0 };
-    let (red, green, blue) = (background.r as f64, background.g as f64, background.b as f64);
+    let (red, green, blue) = (
+        background.r as f64,
+        background.g as f64,
+        background.b as f64,
+    );
 
     let mut colour = if image.bands() > 2 {
         vec![multiplier * red, multiplier * green, multiplier * blue]
@@ -451,7 +504,11 @@ fn apply_background(image: Image, background: Color) -> Result<(Image, Vec<f64>)
     };
 
     let needs_alpha = background.a < 255 || image.has_alpha();
-    let image = if needs_alpha && !image.has_alpha() { image.add_alpha()? } else { image };
+    let image = if needs_alpha && !image.has_alpha() {
+        image.add_alpha()?
+    } else {
+        image
+    };
     if needs_alpha {
         colour.push(multiplier * background.a as f64);
     }
@@ -500,37 +557,64 @@ mod tests {
     #[test]
     fn cover_and_outside_scale_by_the_smaller_shrink() {
         for fit in [Fit::Cover, Fit::Outside] {
-            assert_eq!(resolve_shrink(400, 300, Some(100), Some(100), fit, false), (3.0, 3.0));
+            assert_eq!(
+                resolve_shrink(400, 300, Some(100), Some(100), fit, false),
+                (3.0, 3.0)
+            );
         }
     }
 
     #[test]
     fn contain_and_inside_scale_by_the_larger_shrink() {
         for fit in [Fit::Contain, Fit::Inside] {
-            assert_eq!(resolve_shrink(400, 300, Some(100), Some(100), fit, false), (4.0, 4.0));
+            assert_eq!(
+                resolve_shrink(400, 300, Some(100), Some(100), fit, false),
+                (4.0, 4.0)
+            );
         }
     }
 
     #[test]
     fn fill_scales_each_axis_independently() {
-        assert_eq!(resolve_shrink(400, 300, Some(100), Some(100), Fit::Fill, false), (4.0, 3.0));
-        assert_eq!(resolve_shrink(400, 300, Some(100), None, Fit::Fill, false), (4.0, 1.0));
-        assert_eq!(resolve_shrink(400, 300, None, Some(100), Fit::Fill, false), (1.0, 3.0));
+        assert_eq!(
+            resolve_shrink(400, 300, Some(100), Some(100), Fit::Fill, false),
+            (4.0, 3.0)
+        );
+        assert_eq!(
+            resolve_shrink(400, 300, Some(100), None, Fit::Fill, false),
+            (4.0, 1.0)
+        );
+        assert_eq!(
+            resolve_shrink(400, 300, None, Some(100), Fit::Fill, false),
+            (1.0, 3.0)
+        );
     }
 
     #[test]
     fn a_single_dimension_keeps_the_aspect_ratio() {
-        assert_eq!(resolve_shrink(400, 300, Some(100), None, Fit::Cover, false), (4.0, 4.0));
-        assert_eq!(resolve_shrink(400, 300, None, Some(100), Fit::Cover, false), (3.0, 3.0));
+        assert_eq!(
+            resolve_shrink(400, 300, Some(100), None, Fit::Cover, false),
+            (4.0, 4.0)
+        );
+        assert_eq!(
+            resolve_shrink(400, 300, None, Some(100), Fit::Cover, false),
+            (3.0, 3.0)
+        );
     }
 
     #[test]
     fn without_enlargement_never_scales_up() {
-        assert_eq!(resolve_shrink(100, 50, Some(400), Some(400), Fit::Cover, true), (1.0, 1.0));
+        assert_eq!(
+            resolve_shrink(100, 50, Some(400), Some(400), Fit::Cover, true),
+            (1.0, 1.0)
+        );
     }
 
     #[test]
     fn shrink_is_capped_so_an_axis_cannot_reach_zero() {
-        assert_eq!(resolve_shrink(1000, 1, Some(10), None, Fit::Cover, false), (100.0, 1.0));
+        assert_eq!(
+            resolve_shrink(1000, 1, Some(10), None, Fit::Cover, false),
+            (100.0, 1.0)
+        );
     }
 }

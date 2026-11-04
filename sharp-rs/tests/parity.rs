@@ -64,7 +64,11 @@ fn cases() -> Vec<Case<'static>> {
 fn pinned_libvips() -> bool {
     // SAFETY: vips_version only reports the version the library was built as.
     let version = unsafe {
-        (sharp_rs_sys::vips_version(0), sharp_rs_sys::vips_version(1), sharp_rs_sys::vips_version(2))
+        (
+            sharp_rs_sys::vips_version(0),
+            sharp_rs_sys::vips_version(1),
+            sharp_rs_sys::vips_version(2),
+        )
     };
     version == PINNED_LIBVIPS
 }
@@ -82,7 +86,9 @@ fn relaxed() -> bool {
 }
 
 fn parity_path(relative: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/parity").join(relative)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/parity")
+        .join(relative)
 }
 
 /// Builds the pipeline for a case's operations, and says which format to write.
@@ -106,7 +112,12 @@ fn pipeline(case: &Case) -> (Sharp, Format) {
                 other => panic!("unknown fit {other}"),
             }),
             "we" => sharp.without_enlargement(),
-            "bg" => sharp.background(Color::rgba(number(1) as u8, number(2) as u8, number(3) as u8, number(4) as u8)),
+            "bg" => sharp.background(Color::rgba(
+                number(1) as u8,
+                number(2) as u8,
+                number(3) as u8,
+                number(4) as u8,
+            )),
             "extract" => sharp.extract(number(1), number(2), number(3), number(4)),
             "rot" => sharp.rotate(match number(1) {
                 90 => Angle::D90,
@@ -150,13 +161,19 @@ struct Decoded {
 
 impl Decoded {
     fn shape(&self) -> String {
-        format!("{}x{}x{}@{}", self.width, self.height, self.channels, self.depth)
+        format!(
+            "{}x{}x{}@{}",
+            self.width, self.height, self.channels, self.depth
+        )
     }
 
     /// Samples as numbers on a 0 to 255 scale, whatever the bit depth.
     fn levels(&self) -> Vec<f64> {
         if self.depth == 16 {
-            self.bytes.chunks(2).map(|s| f64::from(u16::from_le_bytes([s[0], s[1]])) / 257.0).collect()
+            self.bytes
+                .chunks(2)
+                .map(|s| f64::from(u16::from_le_bytes([s[0], s[1]])) / 257.0)
+                .collect()
         } else {
             self.bytes.iter().map(|s| f64::from(*s)).collect()
         }
@@ -211,7 +228,10 @@ fn difference(actual: &Decoded, expected: &Decoded) -> (f64, f64) {
     let (a, e) = (actual.levels(), expected.levels());
     let differences: Vec<f64> = a.iter().zip(&e).map(|(a, e)| (a - e).abs()).collect();
     let max = differences.iter().copied().fold(0.0, f64::max);
-    (max, differences.iter().sum::<f64>() / differences.len() as f64)
+    (
+        max,
+        differences.iter().sum::<f64>() / differences.len() as f64,
+    )
 }
 
 fn dump(case: &Case, extension: &str, bytes: &[u8]) {
@@ -233,7 +253,8 @@ fn check(case: &Case, relaxed: bool) -> Option<String> {
         "px" => {
             dump(case, "png", &output);
             let mut actual = decode(&output);
-            let (shape, expected_hash, mode) = (case.expected[0], case.expected[1], case.expected[2]);
+            let (shape, expected_hash, mode) =
+                (case.expected[0], case.expected[1], case.expected[2]);
             if actual.shape() != shape {
                 return Some(format!("is {}, sharp makes {shape}", actual.shape()));
             }
@@ -248,11 +269,15 @@ fn check(case: &Case, relaxed: bool) -> Option<String> {
             }
             match mode.strip_prefix("tolerance:") {
                 Some(tolerance) => {
-                    let [file, max_allowed, mean_allowed] = tolerance.split(':').collect::<Vec<_>>()[..] else {
+                    let [file, max_allowed, mean_allowed] =
+                        tolerance.split(':').collect::<Vec<_>>()[..]
+                    else {
                         panic!("malformed mode {mode}");
                     };
-                    let (max_allowed, mean_allowed): (f64, f64) = (max_allowed.parse().unwrap(), mean_allowed.parse().unwrap());
-                    let expected = decode(&std::fs::read(parity_path(&format!("expected/{file}"))).unwrap());
+                    let (max_allowed, mean_allowed): (f64, f64) =
+                        (max_allowed.parse().unwrap(), mean_allowed.parse().unwrap());
+                    let expected =
+                        decode(&std::fs::read(parity_path(&format!("expected/{file}"))).unwrap());
                     let (max, mean) = difference(&actual, &expected);
                     (max > max_allowed || mean > mean_allowed).then(|| {
                         format!("differs from sharp by up to {max:.1} (mean {mean:.3}) of 255; allowed {max_allowed} ({mean_allowed})")
@@ -266,7 +291,12 @@ fn check(case: &Case, relaxed: bool) -> Option<String> {
             if relaxed {
                 return None;
             }
-            let (shape, length, expected_hash, mode) = (case.expected[0], case.expected[1], case.expected[2], case.expected[3]);
+            let (shape, length, expected_hash, mode) = (
+                case.expected[0],
+                case.expected[1],
+                case.expected[2],
+                case.expected[3],
+            );
             let length: usize = length.parse().unwrap();
             match Sharp::from_bytes(output.clone()).metadata() {
                 Ok(metadata) if format!("{}x{}", metadata.width, metadata.height) == shape => {}
@@ -275,11 +305,18 @@ fn check(case: &Case, relaxed: bool) -> Option<String> {
             match mode.strip_prefix("approx:") {
                 Some(percent) => {
                     let slack = length * percent.parse::<usize>().unwrap() / 100;
-                    (output.len().abs_diff(length) > slack)
-                        .then(|| format!("is {} bytes, sharp makes {length} (allowed +-{slack})", output.len()))
+                    (output.len().abs_diff(length) > slack).then(|| {
+                        format!(
+                            "is {} bytes, sharp makes {length} (allowed +-{slack})",
+                            output.len()
+                        )
+                    })
                 }
-                None if output.len() != length => Some(format!("is {} bytes, sharp makes {length}", output.len())),
-                None => (hash(&output) != expected_hash).then(|| "has the right length but different bytes".to_string()),
+                None if output.len() != length => {
+                    Some(format!("is {} bytes, sharp makes {length}", output.len()))
+                }
+                None => (hash(&output) != expected_hash)
+                    .then(|| "has the right length but different bytes".to_string()),
             }
         }
         other => panic!("unknown case kind {other}"),
@@ -290,18 +327,28 @@ fn check(case: &Case, relaxed: bool) -> Option<String> {
 #[track_caller]
 fn assert_group_matches_sharp(group: &str) {
     let relaxed = relaxed();
-    let cases: Vec<Case> = cases().into_iter().filter(|case| case.group == group).collect();
+    let cases: Vec<Case> = cases()
+        .into_iter()
+        .filter(|case| case.group == group)
+        .collect();
     assert!(!cases.is_empty(), "the manifest has no cases in `{group}`");
     let failures: Vec<String> = cases
         .iter()
-        .filter_map(|case| check(case, relaxed).map(|why| format!("  #{} {} {why}", case.index, case.label())))
+        .filter_map(|case| {
+            check(case, relaxed).map(|why| format!("  #{} {} {why}", case.index, case.label()))
+        })
         .collect();
     assert!(
         failures.is_empty(),
         "{} of {} `{group}` cases differ from sharp:\n{}",
         failures.len(),
         cases.len(),
-        failures.iter().take(25).cloned().collect::<Vec<_>>().join("\n")
+        failures
+            .iter()
+            .take(25)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
     );
 }
 
@@ -387,7 +434,11 @@ mod harness {
 
     #[test]
     fn every_group_in_the_manifest_is_checked_by_a_test() {
-        let missing: Vec<&str> = cases().iter().map(|case| case.group).filter(|group| !GROUPS.contains(group)).collect();
+        let missing: Vec<&str> = cases()
+            .iter()
+            .map(|case| case.group)
+            .filter(|group| !GROUPS.contains(group))
+            .collect();
         assert!(missing.is_empty(), "no test runs the groups {missing:?}");
     }
 
@@ -400,14 +451,26 @@ mod harness {
 
     #[test]
     fn a_one_level_pixel_change_is_reported() {
-        let image = |last: u8| Decoded { width: 2, height: 1, channels: 3, depth: 8, bytes: vec![1, 2, 3, 4, 5, last] };
+        let image = |last: u8| Decoded {
+            width: 2,
+            height: 1,
+            channels: 3,
+            depth: 8,
+            bytes: vec![1, 2, 3, 4, 5, last],
+        };
         assert_ne!(hash(&image(6).bytes), hash(&image(7).bytes));
         assert_eq!(difference(&image(6), &image(7)), (1.0, 1.0 / 6.0));
     }
 
     #[test]
     fn invisible_colour_is_ignored_only_where_alpha_is_zero() {
-        let mut image = Decoded { width: 2, height: 1, channels: 4, depth: 8, bytes: vec![9, 8, 7, 0, 9, 8, 7, 1] };
+        let mut image = Decoded {
+            width: 2,
+            height: 1,
+            channels: 4,
+            depth: 8,
+            bytes: vec![9, 8, 7, 0, 9, 8, 7, 1],
+        };
         zero_invisible_colour(&mut image);
         assert_eq!(image.bytes, [0, 0, 0, 0, 9, 8, 7, 1]);
     }

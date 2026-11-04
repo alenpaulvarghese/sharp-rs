@@ -11,7 +11,14 @@ fn pipelines_finish_at_any_limit_and_thread_count() {
     for limit in [1, 2, 0] {
         set_max_pipelines(limit);
         let handles: Vec<_> = (0..8)
-            .map(|_| std::thread::spawn(|| Sharp::from_bytes(solid_png(64, 64)).resize_width(8).png().to_vec()))
+            .map(|_| {
+                std::thread::spawn(|| {
+                    Sharp::from_bytes(solid_png(64, 64))
+                        .resize_width(8)
+                        .png()
+                        .to_vec()
+                })
+            })
             .collect();
         for handle in handles {
             handle.join().unwrap().unwrap();

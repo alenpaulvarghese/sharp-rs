@@ -29,7 +29,10 @@ fn main() {
         return;
     }
 
-    if let Ok(library) = pkg_config::Config::new().atleast_version("8.15").probe("vips") {
+    if let Ok(library) = pkg_config::Config::new()
+        .atleast_version("8.15")
+        .probe("vips")
+    {
         if let Some(dir) = library.link_paths.first() {
             println!("cargo:libdir={}", dir.display());
         }
@@ -44,7 +47,11 @@ fn main() {
 
 /// Emits link directives for the libvips shared library in `dir` (or `dir/lib`).
 fn link_dir(dir: &Path) {
-    let lib_dir = if dir.join("lib").is_dir() { dir.join("lib") } else { dir.to_path_buf() };
+    let lib_dir = if dir.join("lib").is_dir() {
+        dir.join("lib")
+    } else {
+        dir.to_path_buf()
+    };
     let names: Vec<String> = fs::read_dir(&lib_dir)
         .unwrap_or_else(|e| panic!("cannot read libvips directory {}: {e}", lib_dir.display()))
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
@@ -67,7 +74,10 @@ fn link_dir(dir: &Path) {
     println!("cargo:rustc-link-lib=dylib={lib}");
 
     // sharp's prebuilts statically contain GLib; a stock libvips install does not.
-    if names.iter().any(|n| n.starts_with("libgobject-2.0") || n.starts_with("gobject-2.0")) {
+    if names
+        .iter()
+        .any(|n| n.starts_with("libgobject-2.0") || n.starts_with("gobject-2.0"))
+    {
         println!("cargo:rustc-link-lib=dylib=gobject-2.0");
         println!("cargo:rustc-link-lib=dylib=glib-2.0");
     }
@@ -83,7 +93,11 @@ fn link_unversioned_alias(lib_dir: &Path, versioned: &str) {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("link");
     fs::create_dir_all(&out_dir).unwrap();
 
-    let extension = if versioned.ends_with(".dylib") { "dylib" } else { "so" };
+    let extension = if versioned.ends_with(".dylib") {
+        "dylib"
+    } else {
+        "so"
+    };
     let alias = out_dir.join(format!("libvips-cpp.{extension}"));
     let _ = fs::remove_file(&alias);
 
@@ -110,14 +124,46 @@ mod bundled {
 
     /// Rust target -> npm package and the SHA-256 of its tarball.
     const PREBUILTS: &[(&str, &str, &str)] = &[
-        ("aarch64-apple-darwin", "sharp-libvips-darwin-arm64", "e8350e62344d027995ef46cdd97a5ea1c88bc54ab82ab8c3fcb0c076d839675f"),
-        ("x86_64-apple-darwin", "sharp-libvips-darwin-x64", "02a59a80669f04591bb050398e3fe2aa1a736624339e6aeafb9a7f33d3599b4f"),
-        ("x86_64-unknown-linux-gnu", "sharp-libvips-linux-x64", "e371cb713fc8822c96a0d3fb60a3d092799d0aefab6d7f1fb3b72d8d75f1d109"),
-        ("aarch64-unknown-linux-gnu", "sharp-libvips-linux-arm64", "495e6c63c797c6b080a9dbd827a8cc0790b77f8f7d5d82f1764dadfc5068a845"),
-        ("x86_64-unknown-linux-musl", "sharp-libvips-linuxmusl-x64", "c6312802c16511458a1cf3d990c3e2b9dba555932caf297025ba0bec34ee5cbe"),
-        ("aarch64-unknown-linux-musl", "sharp-libvips-linuxmusl-arm64", "d98395f7aa0f73e5f7306bdff30af7c310d15d9e003addbc36efb3c6613bfa59"),
-        ("x86_64-pc-windows-msvc", "sharp-libvips-win32-x64", "3d6d4c909ffcf72d70b7d42a29fd8c69b71fd8afa786ce46cd88ebadfd187114"),
-        ("aarch64-pc-windows-msvc", "sharp-libvips-win32-arm64", "f06011a56e6e50684c6b9e410b877edc7a7731d6273643619b7965dc2bdcde23"),
+        (
+            "aarch64-apple-darwin",
+            "sharp-libvips-darwin-arm64",
+            "e8350e62344d027995ef46cdd97a5ea1c88bc54ab82ab8c3fcb0c076d839675f",
+        ),
+        (
+            "x86_64-apple-darwin",
+            "sharp-libvips-darwin-x64",
+            "02a59a80669f04591bb050398e3fe2aa1a736624339e6aeafb9a7f33d3599b4f",
+        ),
+        (
+            "x86_64-unknown-linux-gnu",
+            "sharp-libvips-linux-x64",
+            "e371cb713fc8822c96a0d3fb60a3d092799d0aefab6d7f1fb3b72d8d75f1d109",
+        ),
+        (
+            "aarch64-unknown-linux-gnu",
+            "sharp-libvips-linux-arm64",
+            "495e6c63c797c6b080a9dbd827a8cc0790b77f8f7d5d82f1764dadfc5068a845",
+        ),
+        (
+            "x86_64-unknown-linux-musl",
+            "sharp-libvips-linuxmusl-x64",
+            "c6312802c16511458a1cf3d990c3e2b9dba555932caf297025ba0bec34ee5cbe",
+        ),
+        (
+            "aarch64-unknown-linux-musl",
+            "sharp-libvips-linuxmusl-arm64",
+            "d98395f7aa0f73e5f7306bdff30af7c310d15d9e003addbc36efb3c6613bfa59",
+        ),
+        (
+            "x86_64-pc-windows-msvc",
+            "sharp-libvips-win32-x64",
+            "3d6d4c909ffcf72d70b7d42a29fd8c69b71fd8afa786ce46cd88ebadfd187114",
+        ),
+        (
+            "aarch64-pc-windows-msvc",
+            "sharp-libvips-win32-arm64",
+            "f06011a56e6e50684c6b9e410b877edc7a7731d6273643619b7965dc2bdcde23",
+        ),
     ];
 
     /// Returns false if this target has no prebuilt, so a system install can be tried.
@@ -140,9 +186,15 @@ mod bundled {
 
         let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
         // OUT_DIR is <target-dir>[/<triple>]/<profile>/build/<pkg-hash>/out
-        let profile_dir = out_dir.ancestors().nth(3).expect("unexpected OUT_DIR layout");
+        let profile_dir = out_dir
+            .ancestors()
+            .nth(3)
+            .expect("unexpected OUT_DIR layout");
         // Shared across profiles so debug and release don't each download it.
-        let cache_dir = profile_dir.parent().unwrap_or(profile_dir).join("libvips-prebuilt");
+        let cache_dir = profile_dir
+            .parent()
+            .unwrap_or(profile_dir)
+            .join("libvips-prebuilt");
 
         let tarball = fetch(package, sha256, &cache_dir);
         let lib_dir = out_dir.join("libvips");
@@ -168,7 +220,11 @@ mod bundled {
         let bytes = ureq::get(&url)
             .call()
             .and_then(|mut response| {
-                response.body_mut().with_config().limit(MAX_DOWNLOAD_BYTES).read_to_vec()
+                response
+                    .body_mut()
+                    .with_config()
+                    .limit(MAX_DOWNLOAD_BYTES)
+                    .read_to_vec()
             })
             .unwrap_or_else(|e| {
                 panic!(
@@ -191,7 +247,10 @@ mod bundled {
     }
 
     fn hex_sha256(bytes: &[u8]) -> String {
-        Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     /// Extracts the shared libraries from `package/lib`, ignoring everything else.
@@ -203,12 +262,16 @@ mod bundled {
         for entry in archive.entries().expect("invalid prebuilt tarball") {
             let mut entry = entry.expect("invalid prebuilt tarball");
             let path = entry.path().expect("invalid prebuilt tarball").into_owned();
-            let Ok(relative) = path.strip_prefix("package/lib") else { continue };
+            let Ok(relative) = path.strip_prefix("package/lib") else {
+                continue;
+            };
             let Some(name) = relative.to_str().filter(|name| is_library_file(name)) else {
                 continue;
             };
             let mut contents = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut contents).expect("invalid prebuilt tarball");
+            entry
+                .read_to_end(&mut contents)
+                .expect("invalid prebuilt tarball");
             fs::write(lib_dir.join(name), contents).unwrap();
         }
     }

@@ -41,7 +41,13 @@ fn run_isolated(name: &str, body: impl FnOnce()) {
         return body();
     }
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--include-ignored", "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            name,
+            "--include-ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(CHILD_ENV, "1")
         // Silences libvips' warnings, such as the ones corrupt test images cause.
         .env("VIPS_WARNING", "1")
@@ -61,8 +67,18 @@ fn run_isolated(name: &str, body: impl FnOnce()) {
             text
         })
     };
-    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
-    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+    );
 
     let deadline = Instant::now() + Duration::from_secs(120);
     let status = loop {
@@ -77,7 +93,15 @@ fn run_isolated(name: &str, body: impl FnOnce()) {
         std::thread::sleep(Duration::from_millis(20));
     };
     let (stdout, stderr) = (stdout.join().unwrap(), stderr.join().unwrap());
-    let tail = |text: &str| text.chars().rev().take(6000).collect::<Vec<_>>().into_iter().rev().collect::<String>();
+    let tail = |text: &str| {
+        text.chars()
+            .rev()
+            .take(6000)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<String>()
+    };
     match status {
         Some(status) if status.success() => {
             // Surface the child's measurements, which `--nocapture` otherwise hides.
@@ -85,8 +109,16 @@ fn run_isolated(name: &str, body: impl FnOnce()) {
                 eprintln!("{line}");
             }
         }
-        Some(status) => panic!("{name} failed in its child process ({status}).\n--- stdout\n{}\n--- stderr\n{}", tail(&stdout), tail(&stderr)),
-        None => panic!("{name} hung for 120s and was killed.\n--- stdout\n{}\n--- stderr\n{}", tail(&stdout), tail(&stderr)),
+        Some(status) => panic!(
+            "{name} failed in its child process ({status}).\n--- stdout\n{}\n--- stderr\n{}",
+            tail(&stdout),
+            tail(&stderr)
+        ),
+        None => panic!(
+            "{name} hung for 120s and was killed.\n--- stdout\n{}\n--- stderr\n{}",
+            tail(&stdout),
+            tail(&stderr)
+        ),
     }
 }
 
@@ -117,7 +149,11 @@ fn hash_of(bytes: &[u8]) -> u64 {
 }
 
 /// Runs `work` on another thread and fails, rather than hangs, if it takes too long.
-fn within<T: Send + 'static>(what: &str, seconds: u64, work: impl FnOnce() -> T + Send + 'static) -> T {
+fn within<T: Send + 'static>(
+    what: &str,
+    seconds: u64,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = sender.send(work());
@@ -129,11 +165,24 @@ fn within<T: Send + 'static>(what: &str, seconds: u64, work: impl FnOnce() -> T 
 }
 
 fn gradient(width: u32, height: u32) -> Vec<u8> {
-    rgb_png(width, height, |x, y| [(x * 255 / width) as u8, (y * 255 / height) as u8, ((x ^ y) & 255) as u8])
+    rgb_png(width, height, |x, y| {
+        [
+            (x * 255 / width) as u8,
+            (y * 255 / height) as u8,
+            ((x ^ y) & 255) as u8,
+        ]
+    })
 }
 
 fn translucent(width: u32, height: u32) -> Vec<u8> {
-    rgba_png(width, height, |x, y| [(x * 255 / width) as u8, (y * 255 / height) as u8, 90, ((x + y) % 256) as u8])
+    rgba_png(width, height, |x, y| {
+        [
+            (x * 255 / width) as u8,
+            (y * 255 / height) as u8,
+            90,
+            ((x + y) % 256) as u8,
+        ]
+    })
 }
 
 fn svg() -> Vec<u8> {
@@ -148,8 +197,13 @@ fn png_with_corrupt_icc(size: u32) -> Vec<u8> {
     info.color_type = png::ColorType::Rgb;
     info.bit_depth = png::BitDepth::Eight;
     info.icc_profile = Some(std::borrow::Cow::Owned(vec![7u8; 300]));
-    let mut writer = png::Encoder::with_info(std::io::Cursor::new(&mut out), info).unwrap().write_header().unwrap();
-    writer.write_image_data(&vec![100u8; (size * size * 3) as usize]).unwrap();
+    let mut writer = png::Encoder::with_info(std::io::Cursor::new(&mut out), info)
+        .unwrap()
+        .write_header()
+        .unwrap();
+    writer
+        .write_image_data(&vec![100u8; (size * size * 3) as usize])
+        .unwrap();
     writer.finish().unwrap();
     out
 }
@@ -173,8 +227,14 @@ struct Inputs {
 fn inputs() -> &'static Inputs {
     static INPUTS: OnceLock<Inputs> = OnceLock::new();
     INPUTS.get_or_init(|| Inputs {
-        jpeg: Sharp::from_bytes(gradient(600, 400)).jpeg().to_vec().unwrap(),
-        webp: Sharp::from_bytes(gradient(500, 350)).webp().to_vec().unwrap(),
+        jpeg: Sharp::from_bytes(gradient(600, 400))
+            .jpeg()
+            .to_vec()
+            .unwrap(),
+        webp: Sharp::from_bytes(gradient(500, 350))
+            .webp()
+            .to_vec()
+            .unwrap(),
         png: gradient(420, 300),
         rgba: translucent(300, 200),
         svg: svg(),
@@ -215,7 +275,9 @@ impl Hold {
             slow_pipeline(noise).to_vec().unwrap();
             start.elapsed().as_secs_f64() / f64::from(SAMPLE * SAMPLE)
         });
-        Self { side: (seconds / rate).sqrt().clamp(f64::from(SAMPLE), 4000.0) as u32 }
+        Self {
+            side: (seconds / rate).sqrt().clamp(f64::from(SAMPLE), 4000.0) as u32,
+        }
     }
 
     /// About a second.
@@ -235,7 +297,10 @@ impl Hold {
 }
 
 fn runtime(max_blocking_threads: usize) -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread().max_blocking_threads(max_blocking_threads).build().unwrap()
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(max_blocking_threads)
+        .build()
+        .unwrap()
 }
 
 /// Waits without using a blocking thread or a Tokio timer.
@@ -285,9 +350,15 @@ extern "C" {
     fn vips_error_clear();
 }
 
-unsafe extern "C" fn tally(object: *mut c_void, counts: *mut c_void, _: *mut c_void) -> *mut c_void {
+unsafe extern "C" fn tally(
+    object: *mut c_void,
+    counts: *mut c_void,
+    _: *mut c_void,
+) -> *mut c_void {
     let counts = &mut *(counts as *mut BTreeMap<String, usize>);
-    let name = CStr::from_ptr(g_type_name_from_instance(object)).to_string_lossy().into_owned();
+    let name = CStr::from_ptr(g_type_name_from_instance(object))
+        .to_string_lossy()
+        .into_owned();
     *counts.entry(name).or_default() += 1;
     std::ptr::null_mut()
 }
@@ -297,7 +368,13 @@ unsafe extern "C" fn tally(object: *mut c_void, counts: *mut c_void, _: *mut c_v
 /// allocator nor `leaks` can see, because libvips' own registry keeps them reachable.
 fn live_objects() -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
-    unsafe { vips_object_map(tally, &mut counts as *mut _ as *mut c_void, std::ptr::null_mut()) };
+    unsafe {
+        vips_object_map(
+            tally,
+            &mut counts as *mut _ as *mut c_void,
+            std::ptr::null_mut(),
+        )
+    };
     counts
 }
 
@@ -315,7 +392,12 @@ fn heap_in_use() -> Option<usize> {
         extern "C" {
             fn malloc_zone_statistics(zone: *mut c_void, statistics: *mut Statistics);
         }
-        let mut statistics = Statistics { blocks_in_use: 0, size_in_use: 0, max_size_in_use: 0, size_allocated: 0 };
+        let mut statistics = Statistics {
+            blocks_in_use: 0,
+            size_in_use: 0,
+            max_size_in_use: 0,
+            size_allocated: 0,
+        };
         unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut statistics) };
         Some(statistics.size_in_use)
     }
@@ -348,7 +430,9 @@ fn heap_in_use() -> Option<usize> {
 
 fn take_vips_error_buffer() -> String {
     unsafe {
-        let text = CStr::from_ptr(vips_error_buffer()).to_string_lossy().into_owned();
+        let text = CStr::from_ptr(vips_error_buffer())
+            .to_string_lossy()
+            .into_owned();
         vips_error_clear();
         text
     }
@@ -368,8 +452,16 @@ struct Case {
     fails: bool,
 }
 
-fn case(name: &'static str, fails: bool, run: impl Fn() -> sharp_rs::Result<Vec<u8>> + 'static) -> Case {
-    Case { name, fails, run: Box::new(move || run().map(|_| ()).map_err(|error| error.to_string())) }
+fn case(
+    name: &'static str,
+    fails: bool,
+    run: impl Fn() -> sharp_rs::Result<Vec<u8>> + 'static,
+) -> Case {
+    Case {
+        name,
+        fails,
+        run: Box::new(move || run().map(|_| ()).map_err(|error| error.to_string())),
+    }
 }
 
 /// `Source` from bytes and from a path, shrink-on-load reloads for JPEG, WebP and
@@ -377,7 +469,13 @@ fn case(name: &'static str, fails: bool, run: impl Fn() -> sharp_rs::Result<Vec<
 /// `metadata`, every encoder, and every way a load, decode or encode can fail.
 fn every_path() -> Vec<Case> {
     let i = inputs();
-    let (jpeg, webp, png, rgba, svg) = (i.jpeg.clone(), i.webp.clone(), i.png.clone(), i.rgba.clone(), i.svg.clone());
+    let (jpeg, webp, png, rgba, svg) = (
+        i.jpeg.clone(),
+        i.webp.clone(),
+        i.png.clone(),
+        i.rgba.clone(),
+        i.svg.clone(),
+    );
     let truncated_jpeg = jpeg[..jpeg.len() / 2].to_vec();
     let truncated_png = png[..png.len() / 2].to_vec();
     let truncated_webp = webp[..webp.len() / 2].to_vec();
@@ -388,10 +486,26 @@ fn every_path() -> Vec<Case> {
         ($($name:ident),+; $body:expr) => {{ $(let $name = $name.clone();)+ move || $body }};
     }
 
-    cases.push(case("jpeg shrink-on-load", false, with!(jpeg; Sharp::from_bytes(jpeg.clone()).resize(100, 80).jpeg().to_vec())));
-    cases.push(case("webp shrink-on-load", false, with!(webp; Sharp::from_bytes(webp.clone()).resize(100, 80).webp().to_vec())));
-    cases.push(case("svg shrink-on-load", false, with!(svg; Sharp::from_bytes(svg.clone()).allow_svg().resize(50, 50).png().to_vec())));
-    cases.push(case("png to avif, contain (embed)", false, with!(png; Sharp::from_bytes(png.clone()).resize(64, 64).fit(Fit::Contain).avif().to_vec())));
+    cases.push(case(
+        "jpeg shrink-on-load",
+        false,
+        with!(jpeg; Sharp::from_bytes(jpeg.clone()).resize(100, 80).jpeg().to_vec()),
+    ));
+    cases.push(case(
+        "webp shrink-on-load",
+        false,
+        with!(webp; Sharp::from_bytes(webp.clone()).resize(100, 80).webp().to_vec()),
+    ));
+    cases.push(case(
+        "svg shrink-on-load",
+        false,
+        with!(svg; Sharp::from_bytes(svg.clone()).allow_svg().resize(50, 50).png().to_vec()),
+    ));
+    cases.push(case(
+        "png to avif, contain (embed)",
+        false,
+        with!(png; Sharp::from_bytes(png.clone()).resize(64, 64).fit(Fit::Contain).avif().to_vec()),
+    ));
     cases.push(case("rgba premultiplied resize, contain on transparent", false, with!(rgba; {
         Sharp::from_bytes(rgba.clone()).resize(120, 120).fit(Fit::Contain).background(Color { r: 1, g: 2, b: 3, a: 0 }).webp().to_vec()
     })));
@@ -402,67 +516,171 @@ fn every_path() -> Vec<Case> {
         Sharp::from_bytes(jpeg.clone()).rotate(Angle::D90).flip().flop().extract(10, 10, 50, 50).png().to_vec()
     })));
     cases.push(case("auto_orient (copy_memory) with shrink", false, || {
-        Sharp::from_path(fixture("orientation-6.jpg")).auto_orient().resize_width(10).png().to_vec()
+        Sharp::from_path(fixture("orientation-6.jpg"))
+            .auto_orient()
+            .resize_width(10)
+            .png()
+            .to_vec()
     }));
-    cases.push(case("cmyk", false, || Sharp::from_path(fixture("cmyk.jpg")).png().to_vec()));
-    cases.push(case("embedded p3 profile", false, || Sharp::from_path(fixture("display-p3.png")).resize_width(10).jpeg().to_vec()));
-    cases.push(case("16-bit", false, || Sharp::from_path(fixture("rgb16.png")).png().to_vec()));
-    cases.push(case("grey", false, || Sharp::from_path(fixture("grey.png")).webp().to_vec()));
-    cases.push(case("tiff", false, || Sharp::from_path(fixture("rgb.tiff")).png().to_vec()));
-    cases.push(case("gif", false, || Sharp::from_path(fixture("animated.gif")).png().to_vec()));
-    cases.push(case("fill, inside, outside", false, with!(jpeg; {
-        for fit in [Fit::Fill, Fit::Inside, Fit::Outside] {
-            Sharp::from_bytes(jpeg.clone()).resize(77, 33).fit(fit).jpeg().to_vec()?;
-        }
-        Sharp::from_bytes(jpeg.clone()).resize(33, 33).jpeg().to_vec()
-    })));
-    cases.push(case("to_file", false, with!(jpeg; {
-        let path = temp_path("out.webp");
-        Sharp::from_bytes(jpeg.clone()).resize_width(50).to_file(&path)?;
-        std::fs::remove_file(&path).ok();
-        Ok(Vec::new())
-    })));
-    cases.push(case("metadata", false, with!(jpeg; Sharp::from_bytes(jpeg.clone()).metadata().map(|_| Vec::new()))));
-    cases.push(case("corrupt ICC profile falls back", false, with!(bad_icc; Sharp::from_bytes(bad_icc.clone()).resize_width(10).png().to_vec())));
-    cases.push(case("corrupt ICC metadata", false, with!(bad_icc; Sharp::from_bytes(bad_icc.clone()).metadata().map(|_| Vec::new()))));
+    cases.push(case("cmyk", false, || {
+        Sharp::from_path(fixture("cmyk.jpg")).png().to_vec()
+    }));
+    cases.push(case("embedded p3 profile", false, || {
+        Sharp::from_path(fixture("display-p3.png"))
+            .resize_width(10)
+            .jpeg()
+            .to_vec()
+    }));
+    cases.push(case("16-bit", false, || {
+        Sharp::from_path(fixture("rgb16.png")).png().to_vec()
+    }));
+    cases.push(case("grey", false, || {
+        Sharp::from_path(fixture("grey.png")).webp().to_vec()
+    }));
+    cases.push(case("tiff", false, || {
+        Sharp::from_path(fixture("rgb.tiff")).png().to_vec()
+    }));
+    cases.push(case("gif", false, || {
+        Sharp::from_path(fixture("animated.gif")).png().to_vec()
+    }));
+    cases.push(case(
+        "fill, inside, outside",
+        false,
+        with!(jpeg; {
+            for fit in [Fit::Fill, Fit::Inside, Fit::Outside] {
+                Sharp::from_bytes(jpeg.clone()).resize(77, 33).fit(fit).jpeg().to_vec()?;
+            }
+            Sharp::from_bytes(jpeg.clone()).resize(33, 33).jpeg().to_vec()
+        }),
+    ));
+    cases.push(case(
+        "to_file",
+        false,
+        with!(jpeg; {
+            let path = temp_path("out.webp");
+            Sharp::from_bytes(jpeg.clone()).resize_width(50).to_file(&path)?;
+            std::fs::remove_file(&path).ok();
+            Ok(Vec::new())
+        }),
+    ));
+    cases.push(case(
+        "metadata",
+        false,
+        with!(jpeg; Sharp::from_bytes(jpeg.clone()).metadata().map(|_| Vec::new())),
+    ));
+    cases.push(case(
+        "corrupt ICC profile falls back",
+        false,
+        with!(bad_icc; Sharp::from_bytes(bad_icc.clone()).resize_width(10).png().to_vec()),
+    ));
+    cases.push(case(
+        "corrupt ICC metadata",
+        false,
+        with!(bad_icc; Sharp::from_bytes(bad_icc.clone()).metadata().map(|_| Vec::new())),
+    ));
 
-    cases.push(case("missing file", true, || Sharp::from_path("/nonexistent/x.jpg").to_vec()));
-    cases.push(case("directory as input (source created, load fails)", true, || Sharp::from_path("/").to_vec()));
-    cases.push(case("empty bytes", true, || Sharp::from_bytes(Vec::new()).to_vec()));
-    cases.push(case("junk bytes", true, || Sharp::from_bytes(vec![1u8; 5000]).to_vec()));
-    cases.push(case("junk bytes metadata", true, || Sharp::from_bytes(vec![1u8; 5000]).metadata().map(|_| Vec::new())));
+    cases.push(case("missing file", true, || {
+        Sharp::from_path("/nonexistent/x.jpg").to_vec()
+    }));
+    cases.push(case(
+        "directory as input (source created, load fails)",
+        true,
+        || Sharp::from_path("/").to_vec(),
+    ));
+    cases.push(case("empty bytes", true, || {
+        Sharp::from_bytes(Vec::new()).to_vec()
+    }));
+    cases.push(case("junk bytes", true, || {
+        Sharp::from_bytes(vec![1u8; 5000]).to_vec()
+    }));
+    cases.push(case("junk bytes metadata", true, || {
+        Sharp::from_bytes(vec![1u8; 5000])
+            .metadata()
+            .map(|_| Vec::new())
+    }));
     cases.push(case("truncated jpeg fails while encoding", true, with!(truncated_jpeg; Sharp::from_bytes(truncated_jpeg.clone()).resize(50, 50).png().to_vec())));
-    cases.push(case("truncated jpeg, no resize", true, with!(truncated_jpeg; Sharp::from_bytes(truncated_jpeg.clone()).png().to_vec())));
-    cases.push(case("truncated png", true, with!(truncated_png; Sharp::from_bytes(truncated_png.clone()).jpeg().to_vec())));
-    cases.push(case("truncated png through premultiply and embed", true, with!(truncated_png; {
-        Sharp::from_bytes(truncated_png.clone()).resize(10, 10).fit(Fit::Contain).png().to_vec()
-    })));
+    cases.push(case(
+        "truncated jpeg, no resize",
+        true,
+        with!(truncated_jpeg; Sharp::from_bytes(truncated_jpeg.clone()).png().to_vec()),
+    ));
+    cases.push(case(
+        "truncated png",
+        true,
+        with!(truncated_png; Sharp::from_bytes(truncated_png.clone()).jpeg().to_vec()),
+    ));
+    cases.push(case(
+        "truncated png through premultiply and embed",
+        true,
+        with!(truncated_png; {
+            Sharp::from_bytes(truncated_png.clone()).resize(10, 10).fit(Fit::Contain).png().to_vec()
+        }),
+    ));
     cases.push(case("truncated webp", true, with!(truncated_webp; Sharp::from_bytes(truncated_webp.clone()).resize(50, 50).jpeg().to_vec())));
     cases.push(case("damaged jpeg, rotate (copy_memory fails)", true, with!(damaged_jpeg; Sharp::from_bytes(damaged_jpeg.clone()).rotate(Angle::D90).jpeg().to_vec())));
     cases.push(case("truncated jpeg, auto_orient and rotate", true, with!(truncated_jpeg; {
         Sharp::from_bytes(truncated_jpeg.clone()).auto_orient().rotate(Angle::D180).jpeg().to_vec()
     })));
-    cases.push(case("png bomb over the pixel limit", true, || Sharp::from_bytes(png_bomb(100_000, 100_000)).to_vec()));
-    cases.push(case("png bomb that fails while decoding", true, || Sharp::from_bytes(png_bomb(2000, 2000)).limit_input_pixels(0).png().to_vec()));
-    cases.push(case("extract outside the image", true, with!(jpeg; Sharp::from_bytes(jpeg.clone()).extract(0, 0, 9999, 9999).png().to_vec())));
-    cases.push(case("quality out of range", true, with!(jpeg; Sharp::from_bytes(jpeg.clone()).quality(0).jpeg().to_vec())));
-    cases.push(case("png with quality", true, with!(jpeg; Sharp::from_bytes(jpeg.clone()).quality(10).png().to_vec())));
-    cases.push(case("gif with no output format", true, || Sharp::from_path(fixture("animated.gif")).to_vec()));
+    cases.push(case("png bomb over the pixel limit", true, || {
+        Sharp::from_bytes(png_bomb(100_000, 100_000)).to_vec()
+    }));
+    cases.push(case("png bomb that fails while decoding", true, || {
+        Sharp::from_bytes(png_bomb(2000, 2000))
+            .limit_input_pixels(0)
+            .png()
+            .to_vec()
+    }));
+    cases.push(case(
+        "extract outside the image",
+        true,
+        with!(jpeg; Sharp::from_bytes(jpeg.clone()).extract(0, 0, 9999, 9999).png().to_vec()),
+    ));
+    cases.push(case(
+        "quality out of range",
+        true,
+        with!(jpeg; Sharp::from_bytes(jpeg.clone()).quality(0).jpeg().to_vec()),
+    ));
+    cases.push(case(
+        "png with quality",
+        true,
+        with!(jpeg; Sharp::from_bytes(jpeg.clone()).quality(10).png().to_vec()),
+    ));
+    cases.push(case("gif with no output format", true, || {
+        Sharp::from_path(fixture("animated.gif")).to_vec()
+    }));
     cases.push(case("contain into an impossible size (embed or resize fails)", true, with!(jpeg; {
         Sharp::from_bytes(jpeg.clone()).resize(2_000_000_000, 2_000_000_000).fit(Fit::Contain).png().to_vec()
     })));
-    cases.push(case("fill into an impossible size", true, with!(jpeg; {
-        Sharp::from_bytes(jpeg.clone()).resize(2_000_000_000, 5).fit(Fit::Fill).png().to_vec()
-    })));
-    cases.push(case("svg scaled past the limit", true, with!(svg; Sharp::from_bytes(svg.clone()).allow_svg().resize_width(900_000).png().to_vec())));
-    cases.push(case("avif output from junk", true, || Sharp::from_bytes(b"ftypavif junk junk junk junk".to_vec()).avif().to_vec()));
+    cases.push(case(
+        "fill into an impossible size",
+        true,
+        with!(jpeg; {
+            Sharp::from_bytes(jpeg.clone()).resize(2_000_000_000, 5).fit(Fit::Fill).png().to_vec()
+        }),
+    ));
+    cases.push(case(
+        "svg scaled past the limit",
+        true,
+        with!(svg; Sharp::from_bytes(svg.clone()).allow_svg().resize_width(900_000).png().to_vec()),
+    ));
+    cases.push(case("avif output from junk", true, || {
+        Sharp::from_bytes(b"ftypavif junk junk junk junk".to_vec())
+            .avif()
+            .to_vec()
+    }));
     cases
 }
 
 fn run_every_path(cases: &[Case]) {
     for case in cases {
         let outcome = (case.run)();
-        assert_eq!(outcome.is_err(), case.fails, "{}: expected failure={}, got {outcome:?}", case.name, case.fails);
+        assert_eq!(
+            outcome.is_err(),
+            case.fails,
+            "{}: expected failure={}, got {outcome:?}",
+            case.name,
+            case.fails
+        );
     }
 }
 
@@ -537,7 +755,12 @@ fn the_macos_leaks_tool_finds_no_unreachable_allocation_after_every_path() {
     }
     use std::io::{BufRead, BufReader};
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "the_macos_leaks_tool_finds_no_unreachable_allocation_after_every_path", "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            "the_macos_leaks_tool_finds_no_unreachable_allocation_after_every_path",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(MARKER, "1")
         .env("VIPS_WARNING", "1")
         .stdin(Stdio::piped())
@@ -560,11 +783,17 @@ fn the_macos_leaks_tool_finds_no_unreachable_allocation_after_every_path() {
     };
     let text = String::from_utf8_lossy(&report.stdout);
     let Some(summary) = text.lines().find(|line| line.contains(" leaks for ")) else {
-        eprintln!("`leaks` couldn't inspect the child ({}); nothing measured", String::from_utf8_lossy(&report.stderr).trim());
+        eprintln!(
+            "`leaks` couldn't inspect the child ({}); nothing measured",
+            String::from_utf8_lossy(&report.stderr).trim()
+        );
         return;
     };
     report!("{summary}");
-    assert!(summary.contains(": 0 leaks for 0 total leaked bytes"), "{text}");
+    assert!(
+        summary.contains(": 0 leaks for 0 total leaked bytes"),
+        "{text}"
+    );
 }
 
 isolated! {
@@ -616,9 +845,18 @@ fn varied_jobs() -> Vec<(String, Sharp)> {
     type Step = (&'static str, fn(Sharp) -> Sharp);
     let steps: Vec<Step> = vec![
         ("cover", |s| s.resize(100, 80)),
-        ("contain", |s| s.resize(130, 90).fit(Fit::Contain).background(Color { r: 200, g: 10, b: 10, a: 255 })),
+        ("contain", |s| {
+            s.resize(130, 90).fit(Fit::Contain).background(Color {
+                r: 200,
+                g: 10,
+                b: 10,
+                a: 255,
+            })
+        }),
         ("fill", |s| s.resize(51, 93).fit(Fit::Fill)),
-        ("turn", |s| s.rotate(Angle::D90).flip().extract(5, 5, 60, 40)),
+        ("turn", |s| {
+            s.rotate(Angle::D90).flip().extract(5, 5, 60, 40)
+        }),
         ("width", |s| s.resize_width(33).without_enlargement()),
         ("plain", |s| s),
     ];
@@ -634,8 +872,21 @@ fn varied_jobs() -> Vec<(String, Sharp)> {
             jobs.push((format!("{source_name}/{step_name}"), job));
         }
     }
-    for name in ["cmyk.jpg", "display-p3.png", "rgb16.png", "orientation-6.jpg", "grey.png", "rgb.tiff"] {
-        jobs.push((name.to_string(), Sharp::from_path(fixture(name)).auto_orient().resize_width(24).png()));
+    for name in [
+        "cmyk.jpg",
+        "display-p3.png",
+        "rgb16.png",
+        "orientation-6.jpg",
+        "grey.png",
+        "rgb.tiff",
+    ] {
+        jobs.push((
+            name.to_string(),
+            Sharp::from_path(fixture(name))
+                .auto_orient()
+                .resize_width(24)
+                .png(),
+        ));
     }
     jobs
 }
@@ -715,18 +966,37 @@ fn hammer_error_buffer(threads: usize, rounds: usize) -> (usize, usize) {
     set_concurrency(2).unwrap();
     let i = inputs();
     let expected_ok = [
-        hash_of(&Sharp::from_bytes(i.jpeg.clone()).resize(80, 60).webp().to_vec().unwrap()),
-        hash_of(&Sharp::from_bytes(i.png.clone()).resize(80, 60).fit(Fit::Contain).jpeg().to_vec().unwrap()),
+        hash_of(
+            &Sharp::from_bytes(i.jpeg.clone())
+                .resize(80, 60)
+                .webp()
+                .to_vec()
+                .unwrap(),
+        ),
+        hash_of(
+            &Sharp::from_bytes(i.png.clone())
+                .resize(80, 60)
+                .fit(Fit::Contain)
+                .jpeg()
+                .to_vec()
+                .unwrap(),
+        ),
     ];
     let truncated_png = i.png[..i.png.len() / 2].to_vec();
     let truncated_jpeg = i.jpeg[..i.jpeg.len() / 2].to_vec();
-    let tallies: Arc<Vec<Tally>> = Arc::new((0..FAILURES.len()).map(|_| Tally::default()).collect());
+    let tallies: Arc<Vec<Tally>> =
+        Arc::new((0..FAILURES.len()).map(|_| Tally::default()).collect());
     let wrong = Arc::new(AtomicUsize::new(0));
 
     let handles: Vec<_> = (0..threads)
         .map(|t| {
             let (tallies, wrong) = (tallies.clone(), wrong.clone());
-            let (png, jpeg, truncated_png, truncated_jpeg) = (i.png.clone(), i.jpeg.clone(), truncated_png.clone(), truncated_jpeg.clone());
+            let (png, jpeg, truncated_png, truncated_jpeg) = (
+                i.png.clone(),
+                i.jpeg.clone(),
+                truncated_png.clone(),
+                truncated_jpeg.clone(),
+            );
             std::thread::spawn(move || {
                 let mut state = 0x9e37_79b9_7f4a_7c15u64 ^ (t as u64 * 7919);
                 for _ in 0..rounds {
@@ -739,8 +1009,15 @@ fn hammer_error_buffer(threads: usize, rounds: usize) -> (usize, usize) {
                         1 => Sharp::from_bytes(truncated_png.clone()).jpeg().to_vec(),
                         2 => Sharp::from_bytes(truncated_jpeg.clone()).png().to_vec(),
                         3 => Sharp::from_bytes(b"\x89PNG\r\n\x1a\n\0\0".to_vec()).to_vec(),
-                        4 => Sharp::from_bytes(jpeg.clone()).resize(80, 60).webp().to_vec(),
-                        _ => Sharp::from_bytes(png.clone()).resize(80, 60).fit(Fit::Contain).jpeg().to_vec(),
+                        4 => Sharp::from_bytes(jpeg.clone())
+                            .resize(80, 60)
+                            .webp()
+                            .to_vec(),
+                        _ => Sharp::from_bytes(png.clone())
+                            .resize(80, 60)
+                            .fit(Fit::Contain)
+                            .jpeg()
+                            .to_vec(),
                     };
                     if kind >= 4 {
                         // A pipeline that should succeed must succeed with the right pixels,
@@ -748,7 +1025,10 @@ fn hammer_error_buffer(threads: usize, rounds: usize) -> (usize, usize) {
                         match result {
                             Ok(bytes) if hash_of(&bytes) == expected_ok[kind - 4] => {}
                             other => {
-                                eprintln!("success case {kind} came back as {:?}", other.map(|b| b.len()));
+                                eprintln!(
+                                    "success case {kind} came back as {:?}",
+                                    other.map(|b| b.len())
+                                );
                                 wrong.fetch_add(1, Ordering::SeqCst);
                             }
                         }
@@ -758,13 +1038,19 @@ fn hammer_error_buffer(threads: usize, rounds: usize) -> (usize, usize) {
                     let tally = &tallies[kind];
                     tally.runs.fetch_add(1, Ordering::SeqCst);
                     match result {
-                        Err(SharpError::Vips { operation: blamed, message }) => {
+                        Err(SharpError::Vips {
+                            operation: blamed,
+                            message,
+                        }) => {
                             if blamed != operation {
                                 eprintln!("{kind}: blamed {blamed}, expected {operation}");
                                 wrong.fetch_add(1, Ordering::SeqCst);
                             }
                             assert!(!message.trim().is_empty(), "an error with no text at all");
-                            assert!(!message.contains("threadpool completed"), "a routine log line was reported as the error: {message}");
+                            assert!(
+                                !message.contains("threadpool completed"),
+                                "a routine log line was reported as the error: {message}"
+                            );
                             if message.contains(text) {
                                 tally.right_message.fetch_add(1, Ordering::SeqCst);
                             } else if message.contains("no details") {
@@ -774,7 +1060,10 @@ fn hammer_error_buffer(threads: usize, rounds: usize) -> (usize, usize) {
                             }
                         }
                         other => {
-                            eprintln!("failing case {kind} came back as {:?}", other.map(|b| b.len()));
+                            eprintln!(
+                                "failing case {kind} came back as {:?}",
+                                other.map(|b| b.len())
+                            );
                             wrong.fetch_add(1, Ordering::SeqCst);
                         }
                     }
@@ -930,14 +1219,26 @@ fn many_threads_racing_to_initialise_libvips_in_a_fresh_process_all_succeed() {
                     barrier.wait();
                     match t % 4 {
                         0 => set_concurrency(2).map(|_| Vec::new()),
-                        1 => Sharp::from_bytes(solid_png(8, 8)).metadata().map(|_| Vec::new()),
-                        _ => Sharp::from_bytes(solid_png(32, 32)).resize_width(8).png().to_vec(),
+                        1 => Sharp::from_bytes(solid_png(8, 8))
+                            .metadata()
+                            .map(|_| Vec::new()),
+                        _ => Sharp::from_bytes(solid_png(32, 32))
+                            .resize_width(8)
+                            .png()
+                            .to_vec(),
                     }
                 })
             })
             .collect();
-        let results: Vec<_> = outputs.into_iter().map(|handle| handle.join().unwrap()).collect();
-        let reference = Sharp::from_bytes(solid_png(32, 32)).resize_width(8).png().to_vec().unwrap();
+        let results: Vec<_> = outputs
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        let reference = Sharp::from_bytes(solid_png(32, 32))
+            .resize_width(8)
+            .png()
+            .to_vec()
+            .unwrap();
         for (t, result) in results.into_iter().enumerate() {
             let bytes = result.unwrap_or_else(|error| panic!("thread {t}: {error}"));
             if t % 4 >= 2 {
@@ -949,7 +1250,12 @@ fn many_threads_racing_to_initialise_libvips_in_a_fresh_process_all_succeed() {
     // A race at start-up can only be seen from a fresh process each time.
     for attempt in 0..12 {
         let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "many_threads_racing_to_initialise_libvips_in_a_fresh_process_all_succeed", "--nocapture", "--test-threads=1"])
+            .args([
+                "--exact",
+                "many_threads_racing_to_initialise_libvips_in_a_fresh_process_all_succeed",
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env(MARKER, "1")
             .env("VIPS_WARNING", "1")
             .output()

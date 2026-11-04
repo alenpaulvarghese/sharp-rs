@@ -42,7 +42,11 @@ fn main() {
         .unwrap();
     }
     table.push_str("];\n");
-    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("seeds.rs"), table).unwrap();
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("seeds.rs"),
+        table,
+    )
+    .unwrap();
 
     let origin = if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         "@executable_path"
@@ -56,6 +60,9 @@ fn main() {
     // (This is a local fuzzing convenience; the path is absolute on purpose.)
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     if let Some(build_dir) = out_dir.ancestors().nth(3) {
-        println!("cargo:rustc-link-arg-bins=-Wl,-rpath,{}", build_dir.display());
+        println!(
+            "cargo:rustc-link-arg-bins=-Wl,-rpath,{}",
+            build_dir.display()
+        );
     }
 }

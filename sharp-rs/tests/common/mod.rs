@@ -1,6 +1,5 @@
 #![allow(dead_code)]
 
-
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -72,7 +71,11 @@ pub fn png_bomb(width: u32, height: u32) -> Vec<u8> {
         for byte in &body {
             crc ^= u32::from(*byte);
             for _ in 0..8 {
-                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
             }
         }
         let mut out = (data.len() as u32).to_be_bytes().to_vec();
@@ -88,7 +91,12 @@ pub fn png_bomb(width: u32, height: u32) -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.extend(chunk(b"IHDR", &header));
     // An empty zlib stream.
-    png.extend(chunk(b"IDAT", &[0x78, 0x01, 0x01, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01]));
+    png.extend(chunk(
+        b"IDAT",
+        &[
+            0x78, 0x01, 0x01, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01,
+        ],
+    ));
     png.extend(chunk(b"IEND", &[]));
     png
 }
@@ -99,14 +107,17 @@ pub fn solid_png(width: u32, height: u32) -> Vec<u8> {
 }
 
 pub fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
 }
 
 /// A unique path under the target directory, so `cargo clean` removes it.
 pub fn temp_path(name: &str) -> PathBuf {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("test-{}-{unique}", std::process::id()));
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("test-{}-{unique}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(name)
 }
@@ -116,6 +127,9 @@ pub fn temp_path(name: &str) -> PathBuf {
 pub fn assert_close(actual: &[u8], expected: &[u8], tolerance: u8) {
     assert_eq!(actual.len(), expected.len(), "{actual:?} vs {expected:?}");
     for (a, e) in actual.iter().zip(expected) {
-        assert!(a.abs_diff(*e) <= tolerance, "{actual:?} is not within {tolerance} of {expected:?}");
+        assert!(
+            a.abs_diff(*e) <= tolerance,
+            "{actual:?} is not within {tolerance} of {expected:?}"
+        );
     }
 }

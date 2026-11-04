@@ -33,5 +33,5 @@ mod vips;
 
 pub use error::{Result, SharpError};
 pub use limits::set_max_pipelines;
-pub use vips::set_concurrency;
 pub use sharp::{Angle, Color, FailOn, Fit, Format, Metadata, Sharp};
+pub use vips::set_concurrency;

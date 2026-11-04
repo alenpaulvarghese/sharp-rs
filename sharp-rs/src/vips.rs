@@ -43,7 +43,9 @@ fn init() -> Result<()> {
         // Options such as `keep=none` would otherwise fail on every single image.
         let (major, minor) = (vips_version(0), vips_version(1));
         if (major, minor) < (8, 15) {
-            return Err(format!("libvips {major}.{minor} is too old; 8.15 or newer is needed"));
+            return Err(format!(
+                "libvips {major}.{minor} is too old; 8.15 or newer is needed"
+            ));
         }
         // Every pipeline opens a new source, so nothing in the operation cache
         // could ever be reused: it would only hold on to memory and open files.
@@ -53,7 +55,8 @@ fn init() -> Result<()> {
 
         // A library mustn't write to the application's stderr. These domains cover
         // libvips and the GLib code underneath it.
-        let levels = G_LOG_LEVEL_CRITICAL | G_LOG_LEVEL_WARNING | G_LOG_LEVEL_MESSAGE | G_LOG_LEVEL_INFO;
+        let levels =
+            G_LOG_LEVEL_CRITICAL | G_LOG_LEVEL_WARNING | G_LOG_LEVEL_MESSAGE | G_LOG_LEVEL_INFO;
         for domain in [c"VIPS", c"GLib", c"GLib-GObject", c"GLib-GIO"] {
             g_log_set_handler(domain.as_ptr(), levels, remember_log_message, null_mut());
         }
@@ -67,7 +70,10 @@ fn init() -> Result<()> {
         Ok(())
     })
     .clone()
-    .map_err(|message| SharpError::Vips { operation: "init", message })
+    .map_err(|message| SharpError::Vips {
+        operation: "init",
+        message,
+    })
 }
 
 /// Sets how many threads libvips uses for each pipeline. Values below 1 are treated as 1.
@@ -142,7 +148,10 @@ fn take_error() -> String {
 }
 
 fn vips_error(operation: &'static str) -> SharpError {
-    SharpError::Vips { operation, message: take_error() }
+    SharpError::Vips {
+        operation,
+        message: take_error(),
+    }
 }
 
 fn path_to_cstring(path: &Path) -> Result<CString> {
@@ -182,8 +191,10 @@ impl Source {
         let c_path = path_to_cstring(path)?;
         // libvips' error for this wouldn't name the file, and may not survive
         // a concurrent failure, so check it here where the error is reliable.
-        let metadata = std::fs::metadata(path)
-            .map_err(|source| SharpError::Io { path: path.to_path_buf(), source })?;
+        let metadata = std::fs::metadata(path).map_err(|source| SharpError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
         // Opening a named pipe would block forever, holding a pipeline slot.
         if !metadata.is_file() {
             return Err(SharpError::InvalidArgument(format!(
@@ -246,10 +257,7 @@ impl Drop for Image {
 }
 
 /// Runs an operation that produces an image through an out pointer.
-fn operation(
-    name: &'static str,
-    call: impl FnOnce(*mut *mut VipsImage) -> c_int,
-) -> Result<Image> {
+fn operation(name: &'static str, call: impl FnOnce(*mut *mut VipsImage) -> c_int) -> Result<Image> {
     let mut out = null_mut();
     if call(&mut out) != 0 || out.is_null() {
         return Err(vips_error(name));
@@ -302,7 +310,10 @@ impl Image {
     }
 
     pub(crate) fn is_16_bit(&self) -> bool {
-        matches!(self.interpretation(), VIPS_INTERPRETATION_RGB16 | VIPS_INTERPRETATION_GREY16)
+        matches!(
+            self.interpretation(),
+            VIPS_INTERPRETATION_RGB16 | VIPS_INTERPRETATION_GREY16
+        )
     }
 
     pub(crate) fn is_cmyk(&self) -> bool {
@@ -310,7 +321,10 @@ impl Image {
     }
 
     pub(crate) fn is_labs_or_grey16(&self) -> bool {
-        matches!(self.interpretation(), VIPS_INTERPRETATION_LABS | VIPS_INTERPRETATION_GREY16)
+        matches!(
+            self.interpretation(),
+            VIPS_INTERPRETATION_LABS | VIPS_INTERPRETATION_GREY16
+        )
     }
 
     pub(crate) fn has_icc_profile(&self) -> bool {
@@ -382,7 +396,9 @@ impl Image {
 
     /// `angle` is one of the `VIPS_ANGLE_*` constants.
     pub(crate) fn rotate(&self, angle: c_int) -> Result<Self> {
-        operation("rotate", |out| unsafe { vips_rot(self.ptr, out, angle, END) })
+        operation("rotate", |out| unsafe {
+            vips_rot(self.ptr, out, angle, END)
+        })
     }
 
     pub(crate) fn flip_vertical(&self) -> Result<Self> {
@@ -398,11 +414,15 @@ impl Image {
     }
 
     pub(crate) fn auto_orient(&self) -> Result<Self> {
-        operation("auto-orient", |out| unsafe { vips_autorot(self.ptr, out, END) })
+        operation("auto-orient", |out| unsafe {
+            vips_autorot(self.ptr, out, END)
+        })
     }
 
     pub(crate) fn add_alpha(&self) -> Result<Self> {
-        operation("add alpha", |out| unsafe { vips_addalpha(self.ptr, out, END) })
+        operation("add alpha", |out| unsafe {
+            vips_addalpha(self.ptr, out, END)
+        })
     }
 
     /// Runs `work` with alpha premultiplied, so that transparent pixels don't
@@ -421,7 +441,9 @@ impl Image {
     }
 
     fn cast(&self, format: c_int) -> Result<Self> {
-        operation("cast", |out| unsafe { vips_cast(self.ptr, out, format, END) })
+        operation("cast", |out| unsafe {
+            vips_cast(self.ptr, out, format, END)
+        })
     }
 
     /// Converts to `profile` using the image's embedded ICC profile.

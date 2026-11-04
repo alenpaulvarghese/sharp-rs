@@ -27,10 +27,16 @@ impl Range {
     }
     fn around(v: f64, slack: u64) -> Self {
         let v = v.round().max(1.0) as u64;
-        Self { lo: v.saturating_sub(slack).max(1), hi: v + slack }
+        Self {
+            lo: v.saturating_sub(slack).max(1),
+            hi: v + slack,
+        }
     }
     fn union(self, other: Self) -> Self {
-        Self { lo: self.lo.min(other.lo), hi: self.hi.max(other.hi) }
+        Self {
+            lo: self.lo.min(other.lo),
+            hi: self.hi.max(other.hi),
+        }
     }
     pub fn contains(&self, v: u64) -> bool {
         (self.lo..=self.hi).contains(&v)
@@ -45,17 +51,31 @@ pub struct Size {
 
 impl Size {
     fn exact(w: u64, h: u64) -> Self {
-        Self { w: Range::exact(w), h: Range::exact(h) }
+        Self {
+            w: Range::exact(w),
+            h: Range::exact(h),
+        }
     }
     fn swapped(self) -> Self {
-        Self { w: self.h, h: self.w }
+        Self {
+            w: self.h,
+            h: self.w,
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Step {
-    Resize { width: Option<u32>, height: Option<u32> },
-    Extract { left: u32, top: u32, width: u32, height: u32 },
+    Resize {
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    Extract {
+        left: u32,
+        top: u32,
+        width: u32,
+        height: u32,
+    },
     Rotate(Angle),
 }
 
@@ -116,12 +136,18 @@ fn resize(size: Size, width: Option<u32>, height: Option<u32>, fit: Fit, woe: bo
             let (point, stage) = resize_point(w, h, width, height, fit, woe);
             out = Some(match out {
                 None => point,
-                Some(seen) => Size { w: seen.w.union(point.w), h: seen.h.union(point.h) },
+                Some(seen) => Size {
+                    w: seen.w.union(point.w),
+                    h: seen.h.union(point.h),
+                },
             });
             peak = (peak.0.max(stage.0), peak.1.max(stage.1));
         }
     }
-    Resized { out: out.unwrap(), peak }
+    Resized {
+        out: out.unwrap(),
+        peak,
+    }
 }
 
 fn resize_point(
@@ -159,7 +185,10 @@ fn resize_point(
                             lo: r.lo.min(target),
                             hi: r.hi.min(target),
                         };
-                        Size { w: narrow(inter.0, rw), h: narrow(inter.1, rh) }
+                        Size {
+                            w: narrow(inter.0, rw),
+                            h: narrow(inter.1, rh),
+                        }
                     } else {
                         // Cover promises exactly the requested size.
                         Size::exact(rw, rh)
@@ -173,7 +202,11 @@ fn resize_point(
                     (out, (stage(inter).0.max(rw), stage(inter).1.max(rh)))
                 }
                 Fit::Inside | Fit::Outside => {
-                    let s = if fit == Fit::Inside { sw.min(sh) } else { sw.max(sh) };
+                    let s = if fit == Fit::Inside {
+                        sw.min(sh)
+                    } else {
+                        sw.max(sh)
+                    };
                     let (ow, oh) = scaled(cap(s));
                     (Size { w: ow, h: oh }, (ow.hi, oh.hi))
                 }
@@ -189,7 +222,11 @@ fn resize_point(
             let (ow, oh) = scaled(s);
             // The requested side stays exact unless nothing pads it: `Contain` extends the
             // canvas to it, as Node's sharp does, even under `without_enlargement`.
-            let ow = if woe && fit != Fit::Contain { ow } else { Range::exact(rw) };
+            let ow = if woe && fit != Fit::Contain {
+                ow
+            } else {
+                Range::exact(rw)
+            };
             (Size { w: ow, h: oh }, (ow.hi, oh.hi))
         }
         (None, Some(rh)) => {
@@ -200,7 +237,11 @@ fn resize_point(
             }
             let s = cap(rh as f64 / hf);
             let (ow, oh) = scaled(s);
-            let oh = if woe && fit != Fit::Contain { oh } else { Range::exact(rh) };
+            let oh = if woe && fit != Fit::Contain {
+                oh
+            } else {
+                Range::exact(rh)
+            };
             (Size { w: ow, h: oh }, (ow.hi, oh.hi))
         }
         (None, None) => (Size::exact(w, h), (w, h)),
@@ -220,8 +261,17 @@ pub fn expect(scenario: &Scenario) -> Expect {
                     || width.is_some_and(|v| v > i32::MAX as u32)
                     || height.is_some_and(|v| v > i32::MAX as u32)
             }
-            Step::Extract { left, top, width, height } => {
-                width == 0 || height == 0 || [left, top, width, height].iter().any(|v| *v > i32::MAX as u32)
+            Step::Extract {
+                left,
+                top,
+                width,
+                height,
+            } => {
+                width == 0
+                    || height == 0
+                    || [left, top, width, height]
+                        .iter()
+                        .any(|v| *v > i32::MAX as u32)
             }
             Step::Rotate(_) => false,
         };
@@ -247,7 +297,11 @@ pub fn expect(scenario: &Scenario) -> Expect {
         return Expect::Invalid("PNG has no quality");
     }
 
-    let budget = if format == Format::Avif { MAX_AREA_AVIF } else { MAX_AREA };
+    let budget = if format == Format::Avif {
+        MAX_AREA_AVIF
+    } else {
+        MAX_AREA
+    };
     let too_big = |(w, h): (u64, u64)| w > MAX_SIDE || h > MAX_SIDE || w * h > budget;
 
     let mut size = Size::exact(seed.width as u64, seed.height as u64);
@@ -260,19 +314,32 @@ pub fn expect(scenario: &Scenario) -> Expect {
     for step in &scenario.steps {
         match *step {
             Step::Resize { width, height } => {
-                let resized = resize(size, width, height, scenario.fit, scenario.without_enlargement);
+                let resized = resize(
+                    size,
+                    width,
+                    height,
+                    scenario.fit,
+                    scenario.without_enlargement,
+                );
                 if too_big(resized.peak) {
                     return Expect::Skip;
                 }
                 size = resized.out;
             }
-            Step::Extract { left, top, width, height } => {
+            Step::Extract {
+                left,
+                top,
+                width,
+                height,
+            } => {
                 let (right, bottom) = (left as u64 + width as u64, top as u64 + height as u64);
                 if right > size.w.hi || bottom > size.h.hi {
                     return Expect::Invalid("extract outside the image");
                 }
                 if right > size.w.lo || bottom > size.h.lo {
-                    return Expect::OkOrInvalid { format: Some(format) };
+                    return Expect::OkOrInvalid {
+                        format: Some(format),
+                    };
                 }
                 size = Size::exact(width as u64, height as u64);
             }

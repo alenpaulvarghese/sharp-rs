@@ -78,21 +78,40 @@ impl fmt::Display for SharpError {
         match self {
             Self::InvalidArgument(message) => write!(f, "invalid argument: {message}"),
             Self::UnsupportedInput { format } if format == "svg" => {
-                write!(f, "SVG input is disabled; only call allow_svg() for SVG you trust")
+                write!(
+                    f,
+                    "SVG input is disabled; only call allow_svg() for SVG you trust"
+                )
             }
             Self::UnsupportedInput { format } => write!(f, "`{format}` input isn't supported"),
             Self::Vips { operation, message } => write!(f, "{operation} failed: {message}"),
-            Self::InputDimensionsTooLarge { width, height, limit } => {
-                write!(f, "input is {width}x{height}, which exceeds the largest allowed side of {limit}")
+            Self::InputDimensionsTooLarge {
+                width,
+                height,
+                limit,
+            } => {
+                write!(
+                    f,
+                    "input is {width}x{height}, which exceeds the largest allowed side of {limit}"
+                )
             }
             Self::TooManyChannels { channels, limit } => {
-                write!(f, "input has {channels} channels, which exceeds the limit of {limit}")
+                write!(
+                    f,
+                    "input has {channels} channels, which exceeds the limit of {limit}"
+                )
             }
             Self::OutputTooLarge { pixels, limit } => {
-                write!(f, "output would have {pixels} pixels, which exceeds the limit of {limit}")
+                write!(
+                    f,
+                    "output would have {pixels} pixels, which exceeds the limit of {limit}"
+                )
             }
             Self::InputTooLarge { pixels, limit } => {
-                write!(f, "input has {pixels} pixels, which exceeds the limit of {limit}")
+                write!(
+                    f,
+                    "input has {pixels} pixels, which exceeds the limit of {limit}"
+                )
             }
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             #[cfg(feature = "tokio")]

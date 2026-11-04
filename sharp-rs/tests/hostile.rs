@@ -41,14 +41,34 @@ macro_rules! seeds {
 }
 
 const SEEDS: &[(&str, &[u8])] = seeds![
-    "baseline.jpg", "progressive.jpg", "orientation-6.jpg", "cmyk.jpg",
-    "plain.png", "interlaced.png", "alpha.png", "rgb16.png", "icc-profile.png", "icc-profile.jpg",
-    "lossy.webp", "lossless.webp", "animated.webp",
-    "image.avif", "plain.gif", "animated.gif", "plain.tif", "multipage.tif", "plain.svg",
+    "baseline.jpg",
+    "progressive.jpg",
+    "orientation-6.jpg",
+    "cmyk.jpg",
+    "plain.png",
+    "interlaced.png",
+    "alpha.png",
+    "rgb16.png",
+    "icc-profile.png",
+    "icc-profile.jpg",
+    "lossy.webp",
+    "lossless.webp",
+    "animated.webp",
+    "image.avif",
+    "plain.gif",
+    "animated.gif",
+    "plain.tif",
+    "multipage.tif",
+    "plain.svg",
 ];
 
 fn seed(name: &str) -> Vec<u8> {
-    SEEDS.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no seed {name}")).1.to_vec()
+    SEEDS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .unwrap_or_else(|| panic!("no seed {name}"))
+        .1
+        .to_vec()
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> usize {
@@ -63,7 +83,11 @@ fn crc32(bytes: &[u8]) -> u32 {
     for byte in bytes {
         crc ^= u32::from(*byte);
         for _ in 0..8 {
-            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc
@@ -84,7 +108,12 @@ fn png_claiming(width: u32, height: u32, depth: u8, color_type: u8) -> Vec<u8> {
     header.extend([depth, color_type, 0, 0, 0]);
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.extend(chunk(b"IHDR", &header));
-    png.extend(chunk(b"IDAT", &[0x78, 0x01, 0x01, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01]));
+    png.extend(chunk(
+        b"IDAT",
+        &[
+            0x78, 0x01, 0x01, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01,
+        ],
+    ));
     png.extend(chunk(b"IEND", &[]));
     png
 }
@@ -152,7 +181,8 @@ fn avif_claiming(mut avif: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
 fn tiff_with_tag(mut tiff: Vec<u8>, index: usize, tag: u16, value: u32) -> Vec<u8> {
     assert_eq!(&tiff[..2], b"II");
     let u16_at = |t: &[u8], at: usize| u16::from_le_bytes([t[at], t[at + 1]]) as usize;
-    let u32_at = |t: &[u8], at: usize| u32::from_le_bytes(t[at..at + 4].try_into().unwrap()) as usize;
+    let u32_at =
+        |t: &[u8], at: usize| u32::from_le_bytes(t[at..at + 4].try_into().unwrap()) as usize;
     let mut directory = u32_at(&tiff, 4);
     for _ in 0..index {
         let entries = u16_at(&tiff, directory);
@@ -174,7 +204,12 @@ const TIFF_WIDTH: u16 = 256;
 const TIFF_HEIGHT: u16 = 257;
 
 fn tiff_claiming(tiff: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
-    tiff_with_tag(tiff_with_tag(tiff, 0, TIFF_WIDTH, width), 0, TIFF_HEIGHT, height)
+    tiff_with_tag(
+        tiff_with_tag(tiff, 0, TIFF_WIDTH, width),
+        0,
+        TIFF_HEIGHT,
+        height,
+    )
 }
 
 fn svg(attributes: &str, body: &str) -> Vec<u8> {
@@ -231,12 +266,21 @@ struct Outcome {
 impl Outcome {
     /// The case the child was in when it died, if it did.
     fn dying_case(&self) -> Option<&str> {
-        self.cases.last().filter(|case| case.verdict.is_none()).map(|case| case.name.as_str())
+        self.cases
+            .last()
+            .filter(|case| case.verdict.is_none())
+            .map(|case| case.name.as_str())
     }
 
     #[track_caller]
     fn assert_survived(&self) {
-        let stderr_tail: String = self.stderr.lines().rev().take(6).collect::<Vec<_>>().join(" | ");
+        let stderr_tail: String = self
+            .stderr
+            .lines()
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .join(" | ");
         assert_eq!(
             self.termination,
             Termination::Clean,
@@ -245,16 +289,27 @@ impl Outcome {
             self.elapsed,
             self.peak_rss_mb
         );
-        assert!(self.mismatches.is_empty(), "wrong results: {:#?}", self.mismatches);
+        assert!(
+            self.mismatches.is_empty(),
+            "wrong results: {:#?}",
+            self.mismatches
+        );
         // Guards against a harness fault making every test vacuously pass.
         assert!(!self.cases.is_empty(), "the child reported no cases");
-        assert!(self.cases.iter().all(|case| case.verdict.is_some()), "{:?}", self.cases);
+        assert!(
+            self.cases.iter().all(|case| case.verdict.is_some()),
+            "{:?}",
+            self.cases
+        );
     }
 
     #[track_caller]
     fn only(&self) -> &Verdict {
         assert_eq!(self.cases.len(), 1);
-        self.cases[0].verdict.as_ref().expect("the case produced no verdict")
+        self.cases[0]
+            .verdict
+            .as_ref()
+            .expect("the case produced no verdict")
     }
 
     #[track_caller]
@@ -262,7 +317,11 @@ impl Outcome {
         self.assert_survived();
         for case in &self.cases {
             let verdict = case.verdict.as_ref().unwrap();
-            assert!(!verdict.ok, "{} was accepted: {}", case.name, verdict.detail);
+            assert!(
+                !verdict.ok,
+                "{} was accepted: {}",
+                case.name, verdict.detail
+            );
         }
     }
 
@@ -271,7 +330,11 @@ impl Outcome {
         self.assert_survived();
         for case in &self.cases {
             let verdict = case.verdict.as_ref().unwrap();
-            assert!(verdict.ok, "{} failed: {} {}", case.name, verdict.kind, verdict.detail);
+            assert!(
+                verdict.ok,
+                "{} failed: {} {}",
+                case.name, verdict.kind, verdict.detail
+            );
         }
     }
 }
@@ -314,7 +377,11 @@ impl Attack {
 
     fn path(path: impl AsRef<Path>, args: &[&str]) -> Self {
         let path = path.as_ref().as_os_str().to_os_string();
-        Self::new(Kind::Path, vec![(path.to_string_lossy().into_owned(), path)], args)
+        Self::new(
+            Kind::Path,
+            vec![(path.to_string_lossy().into_owned(), path)],
+            args,
+        )
     }
 
     fn new(kind: Kind, inputs: Vec<(String, OsString)>, args: &[&str]) -> Self {
@@ -356,7 +423,14 @@ impl Attack {
 
     fn run_child(&self) -> Outcome {
         spawn_child(self, |command| {
-            command.env("HOSTILE_KIND", if matches!(self.kind, Kind::Bytes) { "bytes" } else { "path" });
+            command.env(
+                "HOSTILE_KIND",
+                if matches!(self.kind, Kind::Bytes) {
+                    "bytes"
+                } else {
+                    "path"
+                },
+            );
             let mut files = Vec::new();
             for (index, (name, input)) in self.inputs.iter().enumerate() {
                 if index > 0 {
@@ -374,7 +448,12 @@ impl Attack {
 fn spawn_child(attack: &Attack, configure: impl FnOnce(&mut Command)) -> Outcome {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args(["--exact", "hostile_child_entry", "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            "hostile_child_entry",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("HOSTILE_CHILD", "1")
         .env("HOSTILE_ARGS", attack.args.join("\u{1f}"))
         .stdin(Stdio::null())
@@ -424,7 +503,13 @@ fn spawn_child(attack: &Attack, configure: impl FnOnce(&mut Command)) -> Outcome
         (None, Some(0)) => Termination::Clean,
         (None, code) => Termination::Exit(code.unwrap_or(-1)),
     });
-    parse_output(&stdout, &stderr, termination, peak_polled_kb, started.elapsed())
+    parse_output(
+        &stdout,
+        &stderr,
+        termination,
+        peak_polled_kb,
+        started.elapsed(),
+    )
 }
 
 fn parse_output(
@@ -443,7 +528,10 @@ fn parse_output(
         let line = &line[at + 2..];
         let (tag, rest) = line.split_once(' ').unwrap_or((line, ""));
         match tag {
-            "CASE" => cases.push(Case { name: rest.to_string(), verdict: None }),
+            "CASE" => cases.push(Case {
+                name: rest.to_string(),
+                verdict: None,
+            }),
             "RESULT" => {
                 let mut parts = rest.splitn(3, ' ');
                 let ok = parts.next() == Some("ok");
@@ -485,7 +573,9 @@ fn current_rss_kb(pid: u32) -> u64 {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let output = Command::new("ps").args(["-o", "rss=", "-p", &pid.to_string()]).output();
+        let output = Command::new("ps")
+            .args(["-o", "rss=", "-p", &pid.to_string()])
+            .output();
         output
             .ok()
             .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse().ok())
@@ -547,7 +637,11 @@ mod child {
         // ru_maxrss is in bytes on macOS and kilobytes on Linux.
         let mut usage = [0i64; 18];
         unsafe { getrusage(0, &mut usage) };
-        let kb = if cfg!(target_os = "macos") { usage[4] / 1024 } else { usage[4] };
+        let kb = if cfg!(target_os = "macos") {
+            usage[4] / 1024
+        } else {
+            usage[4]
+        };
         println!("@@RSS {kb}");
     }
 
@@ -599,7 +693,10 @@ mod child {
                         })
                     })
                     .collect();
-                handles.into_iter().map(|handle| handle.join().unwrap()).collect()
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().unwrap())
+                    .collect()
             });
             report(results.into_iter().next().unwrap());
         }
@@ -612,12 +709,16 @@ mod child {
                 let kind = match &error {
                     SharpError::InvalidArgument(_) => "InvalidArgument",
                     SharpError::Vips { .. } => "Vips",
-                    SharpError::InputTooLarge { .. } | SharpError::InputDimensionsTooLarge { .. } => "InputTooLarge",
+                    SharpError::InputTooLarge { .. }
+                    | SharpError::InputDimensionsTooLarge { .. } => "InputTooLarge",
                     SharpError::OutputTooLarge { .. } => "OutputTooLarge",
                     SharpError::Io { .. } => "Io",
                     _ => "Other",
                 };
-                println!("@@RESULT err {kind} {}", error.to_string().replace('\n', " "));
+                println!(
+                    "@@RESULT err {kind} {}",
+                    error.to_string().replace('\n', " ")
+                );
             }
         }
     }
@@ -649,11 +750,18 @@ mod child {
         if options.get("orient").is_some() {
             sharp = sharp.auto_orient();
         }
-        for op in options.get("ops").map(String::as_str).unwrap_or_default().split(';') {
+        for op in options
+            .get("ops")
+            .map(String::as_str)
+            .unwrap_or_default()
+            .split(';')
+        {
             if op.is_empty() {
                 continue;
             }
-            let (op, repeat) = op.split_once('*').map_or((op, 1), |(op, n)| (op, n.parse().unwrap()));
+            let (op, repeat) = op
+                .split_once('*')
+                .map_or((op, 1), |(op, n)| (op, n.parse().unwrap()));
             let (name, arg) = op.split_once(':').unwrap_or((op, ""));
             for _ in 0..repeat {
                 sharp = match name {
@@ -698,13 +806,16 @@ mod child {
 
     fn execute(sharp: Sharp, options: &Options) -> Result<String, SharpError> {
         if options.get("meta").is_some() {
-            return sharp.metadata().map(|m| format!("{}x{} {} pages={}", m.width, m.height, m.format, m.pages));
+            return sharp
+                .metadata()
+                .map(|m| format!("{}x{} {} pages={}", m.width, m.height, m.format, m.pages));
         }
         if let Some(path) = options.get("tofile") {
             return sharp.to_file(path).map(|()| "wrote".to_string());
         }
         let bytes = sharp.to_vec()?;
-        let described = Sharp::from_bytes(bytes.clone()).allow_svg()
+        let described = Sharp::from_bytes(bytes.clone())
+            .allow_svg()
             .metadata()
             .map(|m| format!("{}x{} {}", m.width, m.height, m.format))
             .unwrap_or_default();
@@ -719,7 +830,11 @@ mod child {
         let mut mutations: Vec<(String, Vec<u8>)> = Vec::new();
 
         // CMYK conversion builds colour transforms, which makes each pipeline ~10x slower.
-        let scale = if seed_name == "cmyk.jpg" || seed_name.starts_with("icc-") { 4 } else { 1 };
+        let scale = if seed_name == "cmyk.jpg" || seed_name.starts_with("icc-") {
+            4
+        } else {
+            1
+        };
         let offsets: Vec<usize> = if exhaustive || original.len() <= 80 {
             (0..original.len()).collect()
         } else {
@@ -739,8 +854,14 @@ mod child {
             let mut state = 0x2545_f491_4f6c_dd1du64;
             (0..48 / scale)
                 .map(|i| {
-                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                    let range = if i % 2 == 0 { original.len().min(128) } else { original.len() };
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    let range = if i % 2 == 0 {
+                        original.len().min(128)
+                    } else {
+                        original.len()
+                    };
                     (state >> 33) as usize % range
                 })
                 .collect()
@@ -778,11 +899,19 @@ mod child {
         // Header lies large enough to matter are covered, with memory budgets,
         // by `header_lies`; here the limit keeps a flipped size byte from turning
         // a 400 byte file into a gigabyte of work.
-        let input = || Sharp::from_bytes(bytes.to_vec()).allow_svg().limit_input_pixels(4_000_000);
-        let check = |tag: &str, result: Result<Vec<u8>, SharpError>, expected: Option<(u32, u32)>| match result {
+        let input = || {
+            Sharp::from_bytes(bytes.to_vec())
+                .allow_svg()
+                .limit_input_pixels(4_000_000)
+        };
+        let check = |tag: &str,
+                     result: Result<Vec<u8>, SharpError>,
+                     expected: Option<(u32, u32)>| match result {
             Ok(output) => {
                 if let Some(expected) = expected {
-                    let got = Sharp::from_bytes(output).metadata().map(|m| (m.width, m.height));
+                    let got = Sharp::from_bytes(output)
+                        .metadata()
+                        .map(|m| (m.width, m.height));
                     if got.as_ref().ok() != Some(&expected) {
                         println!("@@MISMATCH {tag}: asked for {expected:?}, got {got:?}");
                     }
@@ -793,9 +922,18 @@ mod child {
         };
 
         steps.push(input().metadata().map(|_| ()).map_err(|_| ()));
-        for fail_on in [FailOn::None, FailOn::Truncated, FailOn::Error, FailOn::Warning] {
+        for fail_on in [
+            FailOn::None,
+            FailOn::Truncated,
+            FailOn::Error,
+            FailOn::Warning,
+        ] {
             let result = input().fail_on(fail_on).resize(8, 8).png().to_vec();
-            steps.push(check(&format!("resize with {fail_on:?}"), result, Some((8, 8))));
+            steps.push(check(
+                &format!("resize with {fail_on:?}"),
+                result,
+                Some((8, 8)),
+            ));
         }
         // Rotating first needs the whole image in memory, and the JPEG, WebP and
         // SVG decoders are reloaded at reduced size for the resize that follows.
@@ -827,11 +965,17 @@ fn sweep(seed_name: &str, exhaustive: bool) {
     attack.timeout = Duration::from_secs(if exhaustive { 900 } else { 120 });
     attack.max_rss_mb = 800;
     let outcome = spawn_child(&attack, |command| {
-        command.env("HOSTILE_KIND", "bytes").env("HOSTILE_FILES", "");
+        command
+            .env("HOSTILE_KIND", "bytes")
+            .env("HOSTILE_FILES", "");
     });
     outcome.assert_survived();
     // A sweep that rejects nothing, or accepts nothing, isn't exercising what it should.
-    assert!(outcome.counts.0 > 0 && outcome.counts.1 > 0, "{seed_name}: {:?}", outcome.counts);
+    assert!(
+        outcome.counts.0 > 0 && outcome.counts.1 > 0,
+        "{seed_name}: {:?}",
+        outcome.counts
+    );
 }
 
 macro_rules! sweeps {
@@ -894,21 +1038,38 @@ mod header_lies {
     /// documented, so that's not tried here.)
     fn assert_refused(files: Vec<(String, Vec<u8>)>) {
         for args in [&["fmt=png"][..], &["ops=resize:8x8", "fmt=jpeg"]] {
-            let outcome = Attack::many_bytes(files.clone(), args).max_rss_mb(400).run();
+            let outcome = Attack::many_bytes(files.clone(), args)
+                .max_rss_mb(400)
+                .run();
             outcome.assert_all_err();
         }
         // The header-only path must survive them too, whatever it answers.
-        Attack::many_bytes(files, &["meta"]).max_rss_mb(400).run().assert_survived();
+        Attack::many_bytes(files, &["meta"])
+            .max_rss_mb(400)
+            .run()
+            .assert_survived();
     }
 
     fn named<T: std::fmt::Display>(label: &str, lies: Vec<(T, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
-        lies.into_iter().map(|(size, bytes)| (format!("{label} {size}"), bytes)).collect()
+        lies.into_iter()
+            .map(|(size, bytes)| (format!("{label} {size}"), bytes))
+            .collect()
     }
 
     const LIES: &[(u32, u32)] = &[
-        (0, 0), (0, 10), (10, 0), (1, 0x7fff_ffff), (0x7fff_ffff, 1), (0x8000_0000, 1),
-        (1, u32::MAX), (u32::MAX, u32::MAX), (65535, 65535), (16384, 16384), (100_000, 2000),
-        (40_000, 40_000), (0x7fff_ffff, 0x7fff_ffff),
+        (0, 0),
+        (0, 10),
+        (10, 0),
+        (1, 0x7fff_ffff),
+        (0x7fff_ffff, 1),
+        (0x8000_0000, 1),
+        (1, u32::MAX),
+        (u32::MAX, u32::MAX),
+        (65535, 65535),
+        (16384, 16384),
+        (100_000, 2000),
+        (40_000, 40_000),
+        (0x7fff_ffff, 0x7fff_ffff),
     ];
 
     #[test]
@@ -916,7 +1077,10 @@ mod header_lies {
         let mut files = Vec::new();
         for &(w, h) in LIES {
             for (depth, color) in [(8, 2), (16, 6), (1, 0), (8, 3)] {
-                files.push((format!("png {w}x{h} depth {depth} type {color}"), png_claiming(w, h, depth, color)));
+                files.push((
+                    format!("png {w}x{h} depth {depth} type {color}"),
+                    png_claiming(w, h, depth, color),
+                ));
             }
         }
         assert_refused(files);
@@ -930,17 +1094,33 @@ mod header_lies {
     #[test]
     fn png_that_claims_the_largest_allowed_size_but_has_no_pixels_fails_cheaply() {
         // 16383 x 16383 is just under the default limit, so only the missing data can stop it.
-        let outcome = Attack::bytes("png", &png_claiming(16383, 16383, 16, 6), &["fmt=png"]).max_rss_mb(400).run();
+        let outcome = Attack::bytes("png", &png_claiming(16383, 16383, 16, 6), &["fmt=png"])
+            .max_rss_mb(400)
+            .run();
         outcome.assert_all_err();
     }
 
     #[test]
     fn jpeg_sizes_that_are_zero_or_beyond_the_limit_are_refused() {
-        let sizes = [(0, 0), (0, 100), (100, 0), (65535, 65535), (65500, 65500), (32768, 32768), (1, 65535), (65535, 1), (16383, 16383)];
+        let sizes = [
+            (0, 0),
+            (0, 100),
+            (100, 0),
+            (65535, 65535),
+            (65500, 65500),
+            (32768, 32768),
+            (1, 65535),
+            (65535, 1),
+            (16383, 16383),
+        ];
         for name in ["baseline.jpg", "progressive.jpg", "cmyk.jpg"] {
             // A progressive JPEG's coefficients are buffered, see the BUG test below.
-            let sizes = sizes.iter().filter(|size| **size != (16383, 16383) || name != "progressive.jpg");
-            let lies = sizes.map(|&(w, h)| (format!("{w}x{h}"), jpeg_claiming(seed(name), w, h))).collect();
+            let sizes = sizes
+                .iter()
+                .filter(|size| **size != (16383, 16383) || name != "progressive.jpg");
+            let lies = sizes
+                .map(|&(w, h)| (format!("{w}x{h}"), jpeg_claiming(seed(name), w, h)))
+                .collect();
             assert_refused(named(name, lies));
         }
     }
@@ -948,22 +1128,55 @@ mod header_lies {
     #[test]
     fn webp_sizes_that_are_zero_or_beyond_the_format_are_refused() {
         let mut files = Vec::new();
-        for (w, h) in [(0, 0), (0, 100), (100, 0), (16383, 16383), (16383, 1), (1, 16383)] {
-            files.push((format!("lossy {w}x{h}"), webp_lossy_claiming(seed("lossy.webp"), w, h)));
+        for (w, h) in [
+            (0, 0),
+            (0, 100),
+            (100, 0),
+            (16383, 16383),
+            (16383, 1),
+            (1, 16383),
+        ] {
+            files.push((
+                format!("lossy {w}x{h}"),
+                webp_lossy_claiming(seed("lossy.webp"), w, h),
+            ));
         }
         for (w, h) in [(16384, 16384), (1, 16384), (16384, 1), (8000, 8000)] {
-            files.push((format!("lossless {w}x{h}"), webp_lossless_claiming(seed("lossless.webp"), w, h)));
+            files.push((
+                format!("lossless {w}x{h}"),
+                webp_lossless_claiming(seed("lossless.webp"), w, h),
+            ));
         }
-        for (w, h) in [(1 << 24, 1 << 24), (65535, 65535), (1 << 24, 1), (100_000, 100_000)] {
-            files.push((format!("canvas {w}x{h}"), webp_canvas_claiming(seed("animated.webp"), w, h)));
+        for (w, h) in [
+            (1 << 24, 1 << 24),
+            (65535, 65535),
+            (1 << 24, 1),
+            (100_000, 100_000),
+        ] {
+            files.push((
+                format!("canvas {w}x{h}"),
+                webp_canvas_claiming(seed("animated.webp"), w, h),
+            ));
         }
         assert_refused(files);
     }
 
     #[test]
     fn tiff_sizes_that_are_zero_or_beyond_the_limit_are_refused() {
-        let sizes = [(0, 0), (65536, 65536), (u32::MAX, u32::MAX), (1 << 31, 1 << 31), (100_000, 100_000), (16383, 16383), (u32::MAX, 1), (1, u32::MAX)];
-        let lies = sizes.iter().map(|&(w, h)| (format!("{w}x{h}"), tiff_claiming(seed("plain.tif"), w, h))).collect();
+        let sizes = [
+            (0, 0),
+            (65536, 65536),
+            (u32::MAX, u32::MAX),
+            (1 << 31, 1 << 31),
+            (100_000, 100_000),
+            (16383, 16383),
+            (u32::MAX, 1),
+            (1, u32::MAX),
+        ];
+        let lies = sizes
+            .iter()
+            .map(|&(w, h)| (format!("{w}x{h}"), tiff_claiming(seed("plain.tif"), w, h)))
+            .collect();
         assert_refused(named("tiff", lies));
     }
 
@@ -979,19 +1192,46 @@ mod header_lies {
         directory_out_of_file[4..8].copy_from_slice(&0xffff_fff0u32.to_le_bytes());
 
         let files = vec![
-            ("rows per strip 0".to_string(), tiff_with_tag(tiff.clone(), 0, 278, 0)),
-            ("rows per strip 2^32-1".to_string(), tiff_with_tag(tiff.clone(), 0, 278, u32::MAX)),
-            ("directory chain loops to itself".to_string(), chain_to_itself),
-            ("directory offset outside the file".to_string(), directory_out_of_file),
+            (
+                "rows per strip 0".to_string(),
+                tiff_with_tag(tiff.clone(), 0, 278, 0),
+            ),
+            (
+                "rows per strip 2^32-1".to_string(),
+                tiff_with_tag(tiff.clone(), 0, 278, u32::MAX),
+            ),
+            (
+                "directory chain loops to itself".to_string(),
+                chain_to_itself,
+            ),
+            (
+                "directory offset outside the file".to_string(),
+                directory_out_of_file,
+            ),
         ];
         // Whether or not these decode, none may crash or hang.
-        Attack::many_bytes(files, &["fmt=png"]).max_rss_mb(400).timeout(20).run().assert_survived();
+        Attack::many_bytes(files, &["fmt=png"])
+            .max_rss_mb(400)
+            .timeout(20)
+            .run()
+            .assert_survived();
     }
 
     #[test]
     fn avif_sizes_that_are_zero_or_beyond_the_limit_are_refused() {
-        let sizes = [(0, 0), (65535, 65535), (u32::MAX, u32::MAX), (16384, 16384), (100_000, 1), (1, 100_000), (1 << 31, 1 << 31)];
-        let lies = sizes.iter().map(|&(w, h)| (format!("{w}x{h}"), avif_claiming(seed("image.avif"), w, h))).collect();
+        let sizes = [
+            (0, 0),
+            (65535, 65535),
+            (u32::MAX, u32::MAX),
+            (16384, 16384),
+            (100_000, 1),
+            (1, 100_000),
+            (1 << 31, 1 << 31),
+        ];
+        let lies = sizes
+            .iter()
+            .map(|&(w, h)| (format!("{w}x{h}"), avif_claiming(seed("image.avif"), w, h)))
+            .collect();
         assert_refused(named("avif", lies));
     }
 
@@ -999,13 +1239,25 @@ mod header_lies {
     fn gif_logical_screen_sizes_are_ignored_in_favour_of_the_real_frame() {
         for name in ["plain.gif", "animated.gif"] {
             let mut files = Vec::new();
-            for (w, h) in [(0, 0), (65535, 65535), (1, 65535), (65535, 1), (16383, 16383)] {
+            for (w, h) in [
+                (0, 0),
+                (65535, 65535),
+                (1, 65535),
+                (65535, 1),
+                (16383, 16383),
+            ] {
                 files.push((format!("{name} {w}x{h}"), gif_claiming(seed(name), w, h)));
             }
-            let outcome = Attack::many_bytes(files, &["fmt=png"]).max_rss_mb(400).run();
+            let outcome = Attack::many_bytes(files, &["fmt=png"])
+                .max_rss_mb(400)
+                .run();
             outcome.assert_all_ok();
             for case in &outcome.cases {
-                assert!(case.verdict.as_ref().unwrap().detail.contains("24x16") || name == "animated.gif", "{case:?}");
+                assert!(
+                    case.verdict.as_ref().unwrap().detail.contains("24x16")
+                        || name == "animated.gif",
+                    "{case:?}"
+                );
             }
         }
     }
@@ -1013,16 +1265,36 @@ mod header_lies {
     #[test]
     fn pixel_limit_is_enforced_from_the_header_for_every_format() {
         let files = vec![
-            ("jpeg".to_string(), jpeg_claiming(seed("baseline.jpg"), 32768, 32768)),
-            ("tiff".to_string(), tiff_claiming(seed("plain.tif"), 65536, 65536)),
-            ("avif".to_string(), avif_claiming(seed("image.avif"), 65535, 65535)),
+            (
+                "jpeg".to_string(),
+                jpeg_claiming(seed("baseline.jpg"), 32768, 32768),
+            ),
+            (
+                "tiff".to_string(),
+                tiff_claiming(seed("plain.tif"), 65536, 65536),
+            ),
+            (
+                "avif".to_string(),
+                avif_claiming(seed("image.avif"), 65535, 65535),
+            ),
             ("png".to_string(), png_claiming(40_000, 40_000, 8, 2)),
         ];
-        for args in [&["fmt=png"][..], &["failon=none", "fmt=png"], &["failon=none", "ops=resize:8x8", "fmt=jpeg"]] {
-            let outcome = Attack::many_bytes(files.clone(), args).max_rss_mb(100).run();
+        for args in [
+            &["fmt=png"][..],
+            &["failon=none", "fmt=png"],
+            &["failon=none", "ops=resize:8x8", "fmt=jpeg"],
+        ] {
+            let outcome = Attack::many_bytes(files.clone(), args)
+                .max_rss_mb(100)
+                .run();
             outcome.assert_all_err();
             for case in &outcome.cases {
-                assert_eq!(case.verdict.as_ref().unwrap().kind, "InputTooLarge", "{}", case.name);
+                assert_eq!(
+                    case.verdict.as_ref().unwrap().kind,
+                    "InputTooLarge",
+                    "{}",
+                    case.name
+                );
             }
         }
     }
@@ -1042,12 +1314,22 @@ mod header_lies {
     #[test]
     fn a_tiff_claiming_thousands_of_channels_is_refused_from_its_header() {
         let bytes = include_bytes!("hostile/seeds/many-samples.tif");
-        let outcome = Attack::bytes("many samples", bytes, &["fmt=png"]).max_rss_mb(100).timeout(20).run();
+        let outcome = Attack::bytes("many samples", bytes, &["fmt=png"])
+            .max_rss_mb(100)
+            .timeout(20)
+            .run();
         outcome.assert_all_err();
-        assert!(outcome.only().detail.contains("channels"), "{:?}", outcome.only());
+        assert!(
+            outcome.only().detail.contains("channels"),
+            "{:?}",
+            outcome.only()
+        );
         assert!(matches!(
             Sharp::from_bytes(bytes.as_slice()).png().to_vec(),
-            Err(SharpError::TooManyChannels { channels: 10_000, limit: 5 })
+            Err(SharpError::TooManyChannels {
+                channels: 10_000,
+                limit: 5
+            })
         ));
     }
 
@@ -1057,14 +1339,25 @@ mod header_lies {
     #[ignore = "LIMITATION: a tiny progressive JPEG claiming 16383 x 16383 uses about 500 MB, as in sharp; lower limit_input_pixels to prevent it"]
     fn a_tiny_progressive_jpeg_within_the_pixel_limit_stays_small() {
         let bytes = jpeg_claiming(seed("progressive.jpg"), 16383, 16383);
-        let outcome = Attack::bytes("progressive jpeg", &bytes, &["fmt=png"]).max_rss_mb(600).timeout(30).run();
-        assert!(outcome.peak_rss_mb <= 300, "{} bytes used {} MB", bytes.len(), outcome.peak_rss_mb);
+        let outcome = Attack::bytes("progressive jpeg", &bytes, &["fmt=png"])
+            .max_rss_mb(600)
+            .timeout(30)
+            .run();
+        assert!(
+            outcome.peak_rss_mb <= 300,
+            "{} bytes used {} MB",
+            bytes.len(),
+            outcome.peak_rss_mb
+        );
     }
 
     #[test]
     fn a_lower_pixel_limit_stops_a_tiny_progressive_jpeg() {
         let bytes = jpeg_claiming(seed("progressive.jpg"), 16383, 16383);
-        let outcome = Attack::bytes("progressive jpeg", &bytes, &["limit=40000000", "fmt=png"]).max_rss_mb(100).timeout(30).run();
+        let outcome = Attack::bytes("progressive jpeg", &bytes, &["limit=40000000", "fmt=png"])
+            .max_rss_mb(100)
+            .timeout(30)
+            .run();
         outcome.assert_all_err();
         assert_eq!(outcome.only().kind, "InputTooLarge");
     }
@@ -1072,15 +1365,29 @@ mod header_lies {
     #[test]
     fn tiny_files_claiming_very_wide_images_do_not_allocate_gigabytes() {
         let lies = [
-            ("tiff 16000000 x 16", tiff_claiming(seed("plain.tif"), 16_000_000, 16)),
-            ("avif 16711704 x 16", avif_claiming(seed("image.avif"), 16_711_704, 16)),
+            (
+                "tiff 16000000 x 16",
+                tiff_claiming(seed("plain.tif"), 16_000_000, 16),
+            ),
+            (
+                "avif 16711704 x 16",
+                avif_claiming(seed("image.avif"), 16_711_704, 16),
+            ),
             ("png 16000000 x 16", png_claiming(16_000_000, 16, 8, 2)),
         ];
         let mut failures = Vec::new();
         for (name, bytes) in lies {
-            let outcome = Attack::bytes(name, &bytes, &["fmt=png"]).max_rss_mb(600).timeout(30).run();
+            let outcome = Attack::bytes(name, &bytes, &["fmt=png"])
+                .max_rss_mb(600)
+                .timeout(30)
+                .run();
             if outcome.termination != Termination::Clean || outcome.peak_rss_mb > 300 {
-                failures.push(format!("{name}: {} bytes used {} MB ({:?})", bytes.len(), outcome.peak_rss_mb, outcome.termination));
+                failures.push(format!(
+                    "{name}: {} bytes used {} MB ({:?})",
+                    bytes.len(),
+                    outcome.peak_rss_mb,
+                    outcome.termination
+                ));
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
@@ -1089,9 +1396,15 @@ mod header_lies {
     #[test]
     fn pixel_limit_boundary_is_exact() {
         let png = solid_png(100, 100);
-        assert!(Sharp::from_bytes(png.clone()).limit_input_pixels(10_000).to_vec().is_ok());
+        assert!(Sharp::from_bytes(png.clone())
+            .limit_input_pixels(10_000)
+            .to_vec()
+            .is_ok());
         match Sharp::from_bytes(png).limit_input_pixels(9_999).to_vec() {
-            Err(SharpError::InputTooLarge { pixels: 10_000, limit: 9_999 }) => {}
+            Err(SharpError::InputTooLarge {
+                pixels: 10_000,
+                limit: 9_999,
+            }) => {}
             other => panic!("{other:?}"),
         }
     }
@@ -1107,12 +1420,26 @@ mod pixel_limit {
     #[test]
     fn only_the_first_page_of_a_tiff_is_loaded_so_a_huge_later_page_is_never_allocated() {
         let tiff = seed("multipage.tif");
-        let huge_second_page = tiff_with_tag(tiff_with_tag(tiff, 1, TIFF_WIDTH, 60_000), 1, TIFF_HEIGHT, 60_000);
+        let huge_second_page = tiff_with_tag(
+            tiff_with_tag(tiff, 1, TIFF_WIDTH, 60_000),
+            1,
+            TIFF_HEIGHT,
+            60_000,
+        );
         // (By default libvips' warning about the damaged page fails the whole load.)
-        let outcome = Attack::bytes("tiff", &huge_second_page, &["failon=none", "fmt=png"]).max_rss_mb(200).run();
+        let outcome = Attack::bytes("tiff", &huge_second_page, &["failon=none", "fmt=png"])
+            .max_rss_mb(200)
+            .run();
         outcome.assert_all_ok();
-        assert!(outcome.only().detail.contains("16x16 png"), "{:?}", outcome.only());
-        Attack::bytes("tiff", &huge_second_page, &["fmt=png"]).max_rss_mb(200).run().assert_survived();
+        assert!(
+            outcome.only().detail.contains("16x16 png"),
+            "{:?}",
+            outcome.only()
+        );
+        Attack::bytes("tiff", &huge_second_page, &["fmt=png"])
+            .max_rss_mb(200)
+            .run()
+            .assert_survived();
     }
 
     #[test]
@@ -1124,20 +1451,34 @@ mod pixel_limit {
             gif.extend(frame);
         }
         gif.push(0x3b);
-        let outcome = Attack::bytes("gif", &gif, &["fmt=png"]).max_rss_mb(200).timeout(30).run();
+        let outcome = Attack::bytes("gif", &gif, &["fmt=png"])
+            .max_rss_mb(200)
+            .timeout(30)
+            .run();
         outcome.assert_all_ok();
     }
 
     #[test]
     fn svg_size_attributes_and_view_box_are_checked_against_the_limit() {
         let cases = [
-            ("width and height 100000", svg(r#"width="100000" height="100000""#, "")),
-            ("view box alone 100000", svg(r#"viewBox="0 0 100000 100000""#, "")),
-            ("units that become millions of pixels", svg(r#"width="1e6in" height="1e6in""#, "")),
+            (
+                "width and height 100000",
+                svg(r#"width="100000" height="100000""#, ""),
+            ),
+            (
+                "view box alone 100000",
+                svg(r#"viewBox="0 0 100000 100000""#, ""),
+            ),
+            (
+                "units that become millions of pixels",
+                svg(r#"width="1e6in" height="1e6in""#, ""),
+            ),
         ];
         for (name, bytes) in cases {
             match Sharp::from_bytes(bytes).allow_svg().to_vec() {
-                Err(SharpError::InputTooLarge { .. } | SharpError::InputDimensionsTooLarge { .. }) => {}
+                Err(
+                    SharpError::InputTooLarge { .. } | SharpError::InputDimensionsTooLarge { .. },
+                ) => {}
                 other => panic!("{name}: {other:?}"),
             }
         }
@@ -1149,16 +1490,31 @@ mod pixel_limit {
             r#"width="10" height="10" viewBox="0 0 1000000000 1000000000""#,
             r#"<rect width="1000000000" height="1000000000" fill="red"/>"#,
         );
-        let outcome = Attack::bytes("svg", &bytes, &["fmt=png"]).max_rss_mb(100).run();
+        let outcome = Attack::bytes("svg", &bytes, &["fmt=png"])
+            .max_rss_mb(100)
+            .run();
         outcome.assert_all_ok();
-        assert!(outcome.only().detail.contains("10x10"), "{:?}", outcome.only());
+        assert!(
+            outcome.only().detail.contains("10x10"),
+            "{:?}",
+            outcome.only()
+        );
     }
 
     #[test]
     fn svg_upscale_beyond_what_the_renderer_can_do_is_refused() {
-        let bytes = svg(r#"width="100" height="100""#, r#"<rect width="100" height="100"/>"#);
+        let bytes = svg(
+            r#"width="100" height="100""#,
+            r#"<rect width="100" height="100"/>"#,
+        );
         for target in ["32768x32768", "100000x100000", "64000x10"] {
-            let outcome = Attack::bytes("svg", &bytes, &[&format!("ops=resize:{target}"), "limit=20000"]).max_rss_mb(200).run();
+            let outcome = Attack::bytes(
+                "svg",
+                &bytes,
+                &[&format!("ops=resize:{target}"), "limit=20000"],
+            )
+            .max_rss_mb(200)
+            .run();
             outcome.assert_all_err();
             assert_eq!(outcome.only().kind, "InvalidArgument");
         }
@@ -1173,10 +1529,17 @@ mod pixel_limit {
     // from the `density` option ("Input image exceeds pixel limit").
     #[test]
     fn svg_scaled_up_by_shrink_on_load_still_respects_limit_input_pixels() {
-        let bytes = svg(r#"width="100" height="100""#, r#"<rect width="100" height="100" fill="red"/>"#);
-        let outcome = Attack::bytes("svg", &bytes, &["limit=20000", "ops=resize:6000x6000", "fmt=png"])
-            .max_rss_mb(600)
-            .run();
+        let bytes = svg(
+            r#"width="100" height="100""#,
+            r#"<rect width="100" height="100" fill="red"/>"#,
+        );
+        let outcome = Attack::bytes(
+            "svg",
+            &bytes,
+            &["limit=20000", "ops=resize:6000x6000", "fmt=png"],
+        )
+        .max_rss_mb(600)
+        .run();
         outcome.assert_survived();
         let verdict = outcome.only();
         assert!(!verdict.ok, "a 10,000 pixel SVG was rendered at 36,000,000 pixels with a limit of 20,000: {verdict:?}");
@@ -1199,7 +1562,9 @@ mod svg_security {
     fn with_image(href: &str) -> Vec<u8> {
         svg(
             r#"width="20" height="20""#,
-            &format!(r##"<rect width="20" height="20" fill="#00ff00"/><image width="20" height="20" xlink:href="{href}"/>"##),
+            &format!(
+                r##"<rect width="20" height="20" fill="#00ff00"/><image width="20" height="20" xlink:href="{href}"/>"##
+            ),
         )
     }
 
@@ -1217,7 +1582,10 @@ mod svg_security {
         const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut out = String::from("data:image/png;base64,");
         for chunk in png.chunks(3) {
-            let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
             for i in 0..4 {
                 if i <= chunk.len() {
                     out.push(TABLE[(n >> (18 - 6 * i) & 63) as usize] as char);
@@ -1241,13 +1609,25 @@ mod svg_security {
         std::fs::write(&secret, red_square_png()).unwrap();
         let svg = with_image(&format!("file://{}", secret.display()));
 
-        assert_eq!(middle_pixel(Sharp::from_bytes(svg.clone()).allow_svg()), GREEN, "from_bytes");
+        assert_eq!(
+            middle_pixel(Sharp::from_bytes(svg.clone()).allow_svg()),
+            GREEN,
+            "from_bytes"
+        );
         let file = secret.with_file_name("evil.svg");
         std::fs::write(&file, &svg).unwrap();
-        assert_eq!(middle_pixel(Sharp::from_path(&file).allow_svg()), GREEN, "from_path");
+        assert_eq!(
+            middle_pixel(Sharp::from_path(&file).allow_svg()),
+            GREEN,
+            "from_path"
+        );
         // Also through the shrink-on-load path, which loads the SVG a second time.
         let resized = Sharp::from_path(&file).allow_svg().resize(10, 10);
-        assert_eq!(middle_pixel(resized.resize(40, 40)), GREEN, "from_path after resize");
+        assert_eq!(
+            middle_pixel(resized.resize(40, 40)),
+            GREEN,
+            "from_path after resize"
+        );
     }
 
     // Node's sharp reads the file when it is given a path, because libvips then
@@ -1259,15 +1639,28 @@ mod svg_security {
         std::fs::write(dir.join("neighbour.png"), red_square_png()).unwrap();
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("sub/deeper.png"), red_square_png()).unwrap();
-        for href in ["neighbour.png", "./neighbour.png", "sub/deeper.png", "../neighbour.png"] {
+        for href in [
+            "neighbour.png",
+            "./neighbour.png",
+            "sub/deeper.png",
+            "../neighbour.png",
+        ] {
             let file = dir.join("sub/evil.svg");
             std::fs::write(&file, with_image(href)).unwrap();
-            assert_eq!(middle_pixel(Sharp::from_path(&file).allow_svg()), GREEN, "{href}");
+            assert_eq!(
+                middle_pixel(Sharp::from_path(&file).allow_svg()),
+                GREEN,
+                "{href}"
+            );
         }
         // The same file named like a raster image still goes through the SVG loader.
         let disguised = dir.join("evil.png");
         std::fs::write(&disguised, with_image("neighbour.png")).unwrap();
-        assert_eq!(middle_pixel(Sharp::from_path(&disguised).allow_svg()), GREEN, "disguised as .png");
+        assert_eq!(
+            middle_pixel(Sharp::from_path(&disguised).allow_svg()),
+            GREEN,
+            "disguised as .png"
+        );
     }
 
     #[test]
@@ -1278,10 +1671,38 @@ mod svg_security {
         let css = temp_path("x.css");
         std::fs::write(&css, "rect{fill:#ff0000 !important}").unwrap();
         let cases = [
-            ("feImage", svg(r#"width="20" height="20""#, &format!(r##"<filter id="f"><feImage xlink:href="{url}" width="20" height="20"/></filter><rect width="20" height="20" fill="#00ff00" filter="url(#f)"/>"##))),
-            ("pattern", svg(r#"width="20" height="20""#, &format!(r##"<rect width="20" height="20" fill="#00ff00"/><defs><pattern id="p" width="20" height="20" patternUnits="userSpaceOnUse"><image width="20" height="20" xlink:href="{url}"/></pattern></defs><rect width="20" height="20" fill="url(#p)"/>"##))),
-            ("css import", svg(r#"width="20" height="20""#, &format!(r##"<style>@import url("file://{}"); rect{{fill:#00ff00}}</style><rect width="20" height="20"/>"##, css.display()))),
-            ("nested svg image", with_image(&format!("file://{}", secret.display()))),
+            (
+                "feImage",
+                svg(
+                    r#"width="20" height="20""#,
+                    &format!(
+                        r##"<filter id="f"><feImage xlink:href="{url}" width="20" height="20"/></filter><rect width="20" height="20" fill="#00ff00" filter="url(#f)"/>"##
+                    ),
+                ),
+            ),
+            (
+                "pattern",
+                svg(
+                    r#"width="20" height="20""#,
+                    &format!(
+                        r##"<rect width="20" height="20" fill="#00ff00"/><defs><pattern id="p" width="20" height="20" patternUnits="userSpaceOnUse"><image width="20" height="20" xlink:href="{url}"/></pattern></defs><rect width="20" height="20" fill="url(#p)"/>"##
+                    ),
+                ),
+            ),
+            (
+                "css import",
+                svg(
+                    r#"width="20" height="20""#,
+                    &format!(
+                        r##"<style>@import url("file://{}"); rect{{fill:#00ff00}}</style><rect width="20" height="20"/>"##,
+                        css.display()
+                    ),
+                ),
+            ),
+            (
+                "nested svg image",
+                with_image(&format!("file://{}", secret.display())),
+            ),
         ];
         for (name, bytes) in cases {
             let pixel = middle_pixel(Sharp::from_bytes(bytes).allow_svg());
@@ -1296,14 +1717,45 @@ mod svg_security {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let cases = [
             ("image", with_image(&format!("{base}/image.png"))),
-            ("use", svg(r#"width="20" height="20""#, &format!(r##"<use xlink:href="{base}/other.svg#a"/>"##))),
-            ("feImage", svg(r#"width="20" height="20""#, &format!(r##"<filter id="f"><feImage xlink:href="{base}/fe.png"/></filter><rect width="20" height="20" filter="url(#f)"/>"##))),
-            ("css import", svg(r#"width="20" height="20""#, &format!(r#"<style>@import url("{base}/x.css");</style><rect width="20" height="20"/>"#))),
-            ("css url", svg(r#"width="20" height="20""#, &format!(r#"<rect width="20" height="20" style="fill:url({base}/p.svg#x)"/>"#))),
+            (
+                "use",
+                svg(
+                    r#"width="20" height="20""#,
+                    &format!(r##"<use xlink:href="{base}/other.svg#a"/>"##),
+                ),
+            ),
+            (
+                "feImage",
+                svg(
+                    r#"width="20" height="20""#,
+                    &format!(
+                        r##"<filter id="f"><feImage xlink:href="{base}/fe.png"/></filter><rect width="20" height="20" filter="url(#f)"/>"##
+                    ),
+                ),
+            ),
+            (
+                "css import",
+                svg(
+                    r#"width="20" height="20""#,
+                    &format!(
+                        r#"<style>@import url("{base}/x.css");</style><rect width="20" height="20"/>"#
+                    ),
+                ),
+            ),
+            (
+                "css url",
+                svg(
+                    r#"width="20" height="20""#,
+                    &format!(r#"<rect width="20" height="20" style="fill:url({base}/p.svg#x)"/>"#),
+                ),
+            ),
         ];
         for (name, bytes) in cases {
             let _ = Sharp::from_bytes(bytes).allow_svg().to_vec();
-            assert!(listener.accept().is_err(), "{name} connected to the listener");
+            assert!(
+                listener.accept().is_err(),
+                "{name} connected to the listener"
+            );
         }
     }
 
@@ -1315,12 +1767,17 @@ mod svg_security {
         std::fs::write(&secret, "TOPSECRET").unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        for system in [format!("file://{}", secret.display()), format!("http://{}/entity", listener.local_addr().unwrap())] {
+        for system in [
+            format!("file://{}", secret.display()),
+            format!("http://{}/entity", listener.local_addr().unwrap()),
+        ] {
             let doc = format!(
                 r#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY xxe SYSTEM "{system}">]><svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"><text y="20">&xxe;</text></svg>"#
             );
             // An undefined entity is a parse error.
-            Attack::bytes("xxe", doc.as_bytes(), &["fmt=png"]).run().assert_all_err();
+            Attack::bytes("xxe", doc.as_bytes(), &["fmt=png"])
+                .run()
+                .assert_all_err();
             assert!(listener.accept().is_err(), "connected to {system}");
         }
     }
@@ -1331,42 +1788,91 @@ mod svg_security {
         for i in 1..10 {
             entities += &format!(r#"<!ENTITY a{i} "{}">"#, format!("&a{};", i - 1).repeat(10));
         }
-        let laughs = format!(r#"<?xml version="1.0"?><!DOCTYPE svg [{entities}]><svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><text y="50">&a9;</text></svg>"#);
+        let laughs = format!(
+            r#"<?xml version="1.0"?><!DOCTYPE svg [{entities}]><svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><text y="50">&a9;</text></svg>"#
+        );
         let quadratic = format!(
             r#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY x "{}">]><svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><text y="50">{}</text></svg>"#,
             "A".repeat(50_000),
             "&x;".repeat(50_000)
         );
-        let files = vec![("billion laughs".to_string(), laughs.into_bytes()), ("quadratic blowup".to_string(), quadratic.into_bytes())];
-        Attack::many_bytes(files, &["fmt=png"]).timeout(20).max_rss_mb(400).run().assert_all_err();
+        let files = vec![
+            ("billion laughs".to_string(), laughs.into_bytes()),
+            ("quadratic blowup".to_string(), quadratic.into_bytes()),
+        ];
+        Attack::many_bytes(files, &["fmt=png"])
+            .timeout(20)
+            .max_rss_mb(400)
+            .run()
+            .assert_all_err();
     }
 
     #[test]
     fn compressed_svg_that_expands_enormously_is_refused() {
         // 12 MB of comment, deflated to about 12 KB.
-        let outcome = Attack::bytes("svgz", include_bytes!("hostile/seeds/bomb.svgz"), &["fmt=png"])
-            .timeout(30)
-            .max_rss_mb(600)
-            .run();
+        let outcome = Attack::bytes(
+            "svgz",
+            include_bytes!("hostile/seeds/bomb.svgz"),
+            &["fmt=png"],
+        )
+        .timeout(30)
+        .max_rss_mb(600)
+        .run();
         outcome.assert_all_err();
     }
 
     #[test]
     fn deeply_nested_svg_elements_are_refused_by_the_parser() {
         let depth = 100_000;
-        let bytes = svg(r#"width="100" height="100""#, &format!("{}<rect width='5' height='5'/>{}", "<g>".repeat(depth), "</g>".repeat(depth)));
-        Attack::bytes("deep", &bytes, &["fmt=png"]).timeout(30).max_rss_mb(400).run().assert_all_err();
+        let bytes = svg(
+            r#"width="100" height="100""#,
+            &format!(
+                "{}<rect width='5' height='5'/>{}",
+                "<g>".repeat(depth),
+                "</g>".repeat(depth)
+            ),
+        );
+        Attack::bytes("deep", &bytes, &["fmt=png"])
+            .timeout(30)
+            .max_rss_mb(400)
+            .run()
+            .assert_all_err();
     }
 
     #[test]
     fn references_that_loop_back_do_not_hang() {
         let cases = [
-            ("use of itself", svg(r#"width="100" height="100""#, r##"<g id="a"><use xlink:href="#a"/></g>"##)),
-            ("use cycle", svg(r#"width="100" height="100""#, r##"<g id="a"><use xlink:href="#b"/></g><g id="b"><use xlink:href="#a"/></g>"##)),
-            ("pattern filled with itself", svg(r#"width="100" height="100""#, r##"<defs><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse"><rect width="10" height="10" fill="url(#p)"/></pattern></defs><rect width="100" height="100" fill="url(#p)"/>"##)),
+            (
+                "use of itself",
+                svg(
+                    r#"width="100" height="100""#,
+                    r##"<g id="a"><use xlink:href="#a"/></g>"##,
+                ),
+            ),
+            (
+                "use cycle",
+                svg(
+                    r#"width="100" height="100""#,
+                    r##"<g id="a"><use xlink:href="#b"/></g><g id="b"><use xlink:href="#a"/></g>"##,
+                ),
+            ),
+            (
+                "pattern filled with itself",
+                svg(
+                    r#"width="100" height="100""#,
+                    r##"<defs><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse"><rect width="10" height="10" fill="url(#p)"/></pattern></defs><rect width="100" height="100" fill="url(#p)"/>"##,
+                ),
+            ),
         ];
-        let files = cases.into_iter().map(|(name, bytes)| (name.to_string(), bytes)).collect();
-        Attack::many_bytes(files, &["fmt=png"]).timeout(20).max_rss_mb(400).run().assert_survived();
+        let files = cases
+            .into_iter()
+            .map(|(name, bytes)| (name.to_string(), bytes))
+            .collect();
+        Attack::many_bytes(files, &["fmt=png"])
+            .timeout(20)
+            .max_rss_mb(400)
+            .run()
+            .assert_survived();
     }
 }
 
@@ -1383,15 +1889,21 @@ mod svg_resource_attacks {
             .collect();
         svg(
             r#"width="100" height="100""#,
-            &format!(r##"<defs><mask id="m0"><rect width="100" height="100" fill="white"/></mask>{masks}</defs><rect width="100" height="100" mask="url(#m{depth})"/>"##),
+            &format!(
+                r##"<defs><mask id="m0"><rect width="100" height="100" fill="white"/></mask>{masks}</defs><rect width="100" height="100" mask="url(#m{depth})"/>"##
+            ),
         )
     }
 
     fn use_chain(depth: usize) -> Vec<u8> {
-        let groups: String = (1..=depth).map(|i| format!(r##"<g id="g{i}"><use xlink:href="#g{}"/></g>"##, i - 1)).collect();
+        let groups: String = (1..=depth)
+            .map(|i| format!(r##"<g id="g{i}"><use xlink:href="#g{}"/></g>"##, i - 1))
+            .collect();
         svg(
             r#"width="100" height="100""#,
-            &format!(r##"<defs><g id="g0"><rect width="100" height="100"/></g>{groups}</defs><use xlink:href="#g{depth}"/>"##),
+            &format!(
+                r##"<defs><g id="g0"><rect width="100" height="100"/></g>{groups}</defs><use xlink:href="#g{depth}"/>"##
+            ),
         )
     }
 
@@ -1401,16 +1913,32 @@ mod svg_resource_attacks {
             .collect();
         svg(
             r#"width="100" height="100""#,
-            &format!(r##"<defs><rect id="r0" width="100" height="100"/>{filters}</defs><use xlink:href="#r{depth}"/>"##),
+            &format!(
+                r##"<defs><rect id="r0" width="100" height="100"/>{filters}</defs><use xlink:href="#r{depth}"/>"##
+            ),
         )
     }
 
     fn nested_svg(depth: usize) -> Vec<u8> {
-        svg(r#"width="100" height="100""#, &format!("{}<rect width='5' height='5'/>{}", "<svg width='100' height='100'>".repeat(depth), "</svg>".repeat(depth)))
+        svg(
+            r#"width="100" height="100""#,
+            &format!(
+                "{}<rect width='5' height='5'/>{}",
+                "<svg width='100' height='100'>".repeat(depth),
+                "</svg>".repeat(depth)
+            ),
+        )
     }
 
     fn nested_opacity(depth: usize) -> Vec<u8> {
-        svg(r#"width="100" height="100""#, &format!("{}<rect width='5' height='5'/>{}", "<g opacity='0.9'>".repeat(depth), "</g>".repeat(depth)))
+        svg(
+            r#"width="100" height="100""#,
+            &format!(
+                "{}<rect width='5' height='5'/>{}",
+                "<g opacity='0.9'>".repeat(depth),
+                "</g>".repeat(depth)
+            ),
+        )
     }
 
     /// Run every attack in its own child, so one crash doesn't hide the rest.
@@ -1420,8 +1948,12 @@ mod svg_resource_attacks {
             .map(|(name, bytes)| {
                 let name = name.to_string();
                 std::thread::spawn(move || {
-                    let outcome = Attack::bytes(&name, &bytes, &["fmt=png"]).timeout(30).max_rss_mb(600).run();
-                    let reported = outcome.cases.iter().all(|case| case.verdict.is_some()) && !outcome.cases.is_empty();
+                    let outcome = Attack::bytes(&name, &bytes, &["fmt=png"])
+                        .timeout(30)
+                        .max_rss_mb(600)
+                        .run();
+                    let reported = outcome.cases.iter().all(|case| case.verdict.is_some())
+                        && !outcome.cases.is_empty();
                     let termination = match outcome.termination {
                         Termination::Clean if !reported => Termination::Exit(-1),
                         other => other,
@@ -1434,8 +1966,12 @@ mod svg_resource_attacks {
             .into_iter()
             .filter_map(|handle| {
                 let (name, termination, stderr) = handle.join().unwrap();
-                (termination != Termination::Clean)
-                    .then(|| format!("{name}: {termination:?} {}", stderr.lines().next().unwrap_or("")))
+                (termination != Termination::Clean).then(|| {
+                    format!(
+                        "{name}: {termination:?} {}",
+                        stderr.lines().next().unwrap_or("")
+                    )
+                })
             })
             .collect();
         assert!(failures.is_empty(), "{failures:#?}");
@@ -1475,7 +2011,12 @@ mod svg_resource_attacks {
                 let mut args = args.to_vec();
                 args.extend(["threads=4", "repeat=300"]);
                 let outcome = Attack::bytes(name, &bytes, &args).timeout(60).run();
-                assert_eq!(outcome.termination, Termination::Clean, "{name} {args:?}: {:?}", outcome.termination);
+                assert_eq!(
+                    outcome.termination,
+                    Termination::Clean,
+                    "{name} {args:?}: {:?}",
+                    outcome.termination
+                );
             }
         }
     }
@@ -1502,8 +2043,14 @@ mod svg_resource_attacks {
         ];
         for bytes in dangerous {
             let source = || Sharp::from_bytes(bytes.clone());
-            assert!(matches!(source().metadata(), Err(SharpError::UnsupportedInput { .. })));
-            assert!(matches!(source().png().to_vec(), Err(SharpError::UnsupportedInput { .. })));
+            assert!(matches!(
+                source().metadata(),
+                Err(SharpError::UnsupportedInput { .. })
+            ));
+            assert!(matches!(
+                source().png().to_vec(),
+                Err(SharpError::UnsupportedInput { .. })
+            ));
         }
     }
 
@@ -1527,9 +2074,19 @@ mod svg_resource_attacks {
     #[test]
     #[ignore = "LIMITATION: with allow_svg, a 120 KB SVG can occupy a pipeline for minutes, which is why SVG is opt-in"]
     fn svg_text_layout_time_is_bounded() {
-        let bytes = svg(r#"width="100" height="100""#, &format!("<text y='50'>{}</text>", "lol".repeat(40_000)));
-        let outcome = Attack::bytes("text", &bytes, &["fmt=png"]).timeout(10).run();
-        assert_ne!(outcome.termination, Termination::Timeout, "still rendering after {:?}", outcome.elapsed);
+        let bytes = svg(
+            r#"width="100" height="100""#,
+            &format!("<text y='50'>{}</text>", "lol".repeat(40_000)),
+        );
+        let outcome = Attack::bytes("text", &bytes, &["fmt=png"])
+            .timeout(10)
+            .run();
+        assert_ne!(
+            outcome.termination,
+            Termination::Timeout,
+            "still rendering after {:?}",
+            outcome.elapsed
+        );
     }
 
     #[test]
@@ -1539,8 +2096,15 @@ mod svg_resource_attacks {
             r#"width="2000" height="2000""#,
             r##"<filter id="f"><feMorphology operator="dilate" radius="100000"/></filter><rect width="2000" height="2000" fill="red" filter="url(#f)"/>"##,
         );
-        let outcome = Attack::bytes("morphology", &bytes, &["fmt=png"]).timeout(5).run();
-        assert_ne!(outcome.termination, Termination::Timeout, "still rendering after {:?}", outcome.elapsed);
+        let outcome = Attack::bytes("morphology", &bytes, &["fmt=png"])
+            .timeout(5)
+            .run();
+        assert_ne!(
+            outcome.termination,
+            Termination::Timeout,
+            "still rendering after {:?}",
+            outcome.elapsed
+        );
     }
 }
 
@@ -1573,11 +2137,16 @@ mod paths {
     #[test]
     fn a_nul_byte_in_the_path_is_an_invalid_argument() {
         let path = PathBuf::from(OsString::from_vec(b"/tmp/a\0b.png".to_vec()));
-        assert_eq!(err_kind(Sharp::from_path(&path).to_vec()), "InvalidArgument");
+        assert_eq!(
+            err_kind(Sharp::from_path(&path).to_vec()),
+            "InvalidArgument"
+        );
         assert!(Sharp::from_path(&path).metadata().is_err());
         let existing = temp_path("real.png");
         std::fs::write(&existing, solid_png(4, 4)).unwrap();
-        let nul_suffix = PathBuf::from(OsString::from_vec([existing.as_os_str().as_bytes(), b"\0.jpg"].concat()));
+        let nul_suffix = PathBuf::from(OsString::from_vec(
+            [existing.as_os_str().as_bytes(), b"\0.jpg"].concat(),
+        ));
         assert!(Sharp::from_path(nul_suffix).to_vec().is_err());
     }
 
@@ -1590,7 +2159,8 @@ mod paths {
             assert_eq!(Sharp::from_path(&path).metadata().unwrap().width, 6);
             assert!(Sharp::from_path(&path).resize(3, 2).to_vec().is_ok());
         }
-        let missing = temp_path("x").with_file_name(OsString::from_vec(b"missing-\xfe.png".to_vec()));
+        let missing =
+            temp_path("x").with_file_name(OsString::from_vec(b"missing-\xfe.png".to_vec()));
         assert_eq!(err_kind(Sharp::from_path(missing).to_vec()), "Io");
     }
 
@@ -1642,20 +2212,29 @@ mod paths {
         }
         let path = temp_path("locked.png");
         std::fs::write(&path, solid_png(4, 4)).unwrap();
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o000))
+            .unwrap();
         // In a child, because libvips has one error buffer per process and
         // another test's failure can take this one's text.
         for args in [&["meta"][..], &["fmt=png"]] {
             let outcome = Attack::path(&path, args).run();
             outcome.assert_all_err();
-            assert!(outcome.only().detail.contains("locked.png"), "{:?}", outcome.only());
+            assert!(
+                outcome.only().detail.contains("locked.png"),
+                "{:?}",
+                outcome.only()
+            );
         }
     }
 
     #[test]
     fn very_long_names_are_errors_not_overflows() {
         let dir = temp_path("x").parent().unwrap().to_path_buf();
-        for path in [dir.join("a".repeat(300)), dir.join("a/".repeat(3000)), PathBuf::from("x".repeat(100_000))] {
+        for path in [
+            dir.join("a".repeat(300)),
+            dir.join("a/".repeat(3000)),
+            PathBuf::from("x".repeat(100_000)),
+        ] {
             assert_eq!(err_kind(Sharp::from_path(&path).to_vec()), "Io");
         }
     }
@@ -1664,7 +2243,12 @@ mod paths {
     fn brackets_in_a_file_name_are_part_of_the_name_and_not_load_options() {
         let dir = temp_path("x").parent().unwrap().to_path_buf();
         // `page=99` and `shrink=...` would make libvips fail or change the size if parsed.
-        for name in ["photo[page=99].png", "photo[shrink=100000].png", "photo.png[page=1]", "[n=-1]photo.png"] {
+        for name in [
+            "photo[page=99].png",
+            "photo[shrink=100000].png",
+            "photo.png[page=1]",
+            "[n=-1]photo.png",
+        ] {
             let path = dir.join(name);
             std::fs::write(&path, solid_png(12, 8)).unwrap();
             let metadata = Sharp::from_path(&path).metadata().unwrap();
@@ -1688,7 +2272,15 @@ mod paths {
         ] {
             let path = dir.join(name);
             std::fs::write(&path, content).unwrap();
-            assert_eq!(Sharp::from_path(&path).allow_svg().metadata().unwrap().format, format, "{name}");
+            assert_eq!(
+                Sharp::from_path(&path)
+                    .allow_svg()
+                    .metadata()
+                    .unwrap()
+                    .format,
+                format,
+                "{name}"
+            );
         }
     }
 
@@ -1699,7 +2291,11 @@ mod paths {
         let mut jpeg_zip = seed("baseline.jpg");
         jpeg_zip.extend(b"PK\x03\x04".iter().chain(&[0; 200]));
         for (name, bytes) in [("png+zip", polyglot), ("jpeg+zip", jpeg_zip)] {
-            let result = Sharp::from_bytes(bytes).fail_on(FailOn::None).resize(8, 8).png().to_vec();
+            let result = Sharp::from_bytes(bytes)
+                .fail_on(FailOn::None)
+                .resize(8, 8)
+                .png()
+                .to_vec();
             assert!(result.is_ok(), "{name}: {result:?}");
         }
     }
@@ -1721,7 +2317,12 @@ mod paths {
         let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { mkfifo(c_path.as_ptr(), 0o600) }, 0);
         let outcome = Attack::path(&fifo, &["fmt=png"]).timeout(5).run();
-        assert_ne!(outcome.termination, Termination::Timeout, "still blocked after {:?}", outcome.elapsed);
+        assert_ne!(
+            outcome.termination,
+            Termination::Timeout,
+            "still blocked after {:?}",
+            outcome.elapsed
+        );
         outcome.assert_all_err();
     }
 }
@@ -1756,7 +2357,10 @@ mod to_file {
     #[test]
     fn writing_into_a_missing_directory_is_an_error() {
         let path = temp_path("x").parent().unwrap().join("missing/dir/out.png");
-        assert!(matches!(Sharp::from_bytes(solid_png(4, 4)).to_file(&path), Err(SharpError::Io { .. })));
+        assert!(matches!(
+            Sharp::from_bytes(solid_png(4, 4)).to_file(&path),
+            Err(SharpError::Io { .. })
+        ));
     }
 
     #[test]
@@ -1764,7 +2368,10 @@ mod to_file {
         for name in ["out.bmp", "out", "out.png.bak", "out.pn g", ".png"] {
             let path = temp_path("x").parent().unwrap().join(name);
             let result = Sharp::from_bytes(solid_png(4, 4)).to_file(&path);
-            assert!(matches!(result, Err(SharpError::InvalidArgument(_))), "{name}: {result:?}");
+            assert!(
+                matches!(result, Err(SharpError::InvalidArgument(_))),
+                "{name}: {result:?}"
+            );
             assert!(!path.exists(), "{name} was created");
         }
     }
@@ -1808,8 +2415,12 @@ mod to_file {
         }
         let path = temp_path("readonly.png");
         std::fs::write(&path, b"PRECIOUS").unwrap();
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o444)).unwrap();
-        assert!(matches!(Sharp::from_bytes(solid_png(4, 4)).to_file(&path), Err(SharpError::Io { .. })));
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o444))
+            .unwrap();
+        assert!(matches!(
+            Sharp::from_bytes(solid_png(4, 4)).to_file(&path),
+            Err(SharpError::Io { .. })
+        ));
         assert_eq!(std::fs::read(&path).unwrap(), b"PRECIOUS");
     }
 
@@ -1820,7 +2431,8 @@ mod to_file {
         }
         let dir = temp_path("x").parent().unwrap().join("readonly-dir");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o555))
+            .unwrap();
         let result = Sharp::from_bytes(solid_png(4, 4)).to_file(dir.join("out.png"));
         assert!(matches!(result, Err(SharpError::Io { .. })));
     }
@@ -1829,7 +2441,10 @@ mod to_file {
     fn output_may_overwrite_the_input_file() {
         let path = temp_path("both.png");
         std::fs::write(&path, solid_png(40, 30)).unwrap();
-        Sharp::from_path(&path).resize(10, 10).to_file(&path).unwrap();
+        Sharp::from_path(&path)
+            .resize(10, 10)
+            .to_file(&path)
+            .unwrap();
         assert_eq!(Sharp::from_path(&path).metadata().unwrap().width, 10);
     }
 
@@ -1856,11 +2471,17 @@ mod to_file {
         std::fs::write(&input, seed("plain.png")).unwrap();
 
         // The output is about 1 KB; the child may write only 200 bytes.
-        let outcome = Attack::path(&input, &[&format!("tofile={}", path.display())]).env("HOSTILE_FSIZE", "200").run();
+        let outcome = Attack::path(&input, &[&format!("tofile={}", path.display())])
+            .env("HOSTILE_FSIZE", "200")
+            .run();
         outcome.assert_survived();
         assert!(!outcome.only().ok, "the write should have failed");
         let now = std::fs::read(&path).unwrap();
-        assert!(now == b"PRECIOUS", "the previous output was replaced by a partial file of {} bytes", now.len());
+        assert!(
+            now == b"PRECIOUS",
+            "the previous output was replaced by a partial file of {} bytes",
+            now.len()
+        );
     }
 }
 
@@ -1911,22 +2532,45 @@ mod boundaries {
 
     #[test]
     fn png_has_no_quality() {
-        invalid(Sharp::from_bytes(solid_png(8, 8)).png().quality(50).to_vec());
+        invalid(
+            Sharp::from_bytes(solid_png(8, 8))
+                .png()
+                .quality(50)
+                .to_vec(),
+        );
     }
 
     #[test]
     fn resize_dimensions_that_are_zero_or_do_not_fit_a_signed_int_are_refused() {
-        for (w, h) in [(0, 5), (5, 0), (0, 0), (u32::MAX, 5), (5, u32::MAX), (1 << 31, 1), (i32::MAX as u32 + 1, i32::MAX as u32 + 1)] {
+        for (w, h) in [
+            (0, 5),
+            (5, 0),
+            (0, 0),
+            (u32::MAX, 5),
+            (5, u32::MAX),
+            (1 << 31, 1),
+            (i32::MAX as u32 + 1, i32::MAX as u32 + 1),
+        ] {
             invalid(Sharp::from_bytes(solid_png(8, 8)).resize(w, h).to_vec());
         }
         invalid(Sharp::from_bytes(solid_png(8, 8)).resize_width(0).to_vec());
-        invalid(Sharp::from_bytes(solid_png(8, 8)).resize_height(u32::MAX).to_vec());
+        invalid(
+            Sharp::from_bytes(solid_png(8, 8))
+                .resize_height(u32::MAX)
+                .to_vec(),
+        );
     }
 
     #[test]
     fn resize_to_one_pixel_works_for_every_fit_and_input_shape() {
         for (w, h) in [(1, 1), (1, 1000), (1000, 1), (3, 7), (2, 2)] {
-            for fit in [Fit::Cover, Fit::Contain, Fit::Fill, Fit::Inside, Fit::Outside] {
+            for fit in [
+                Fit::Cover,
+                Fit::Contain,
+                Fit::Fill,
+                Fit::Inside,
+                Fit::Outside,
+            ] {
                 for without_enlargement in [false, true] {
                     let mut sharp = Sharp::from_bytes(solid_png(w, h)).resize(1, 1).fit(fit);
                     if without_enlargement {
@@ -1934,7 +2578,8 @@ mod boundaries {
                     }
                     let (out_w, out_h) = size(sharp);
                     assert!(out_w >= 1 && out_h >= 1, "{w}x{h} {fit:?}");
-                    if matches!(fit, Fit::Cover | Fit::Contain | Fit::Fill) && !without_enlargement {
+                    if matches!(fit, Fit::Cover | Fit::Contain | Fit::Fill) && !without_enlargement
+                    {
                         assert_eq!((out_w, out_h), (1, 1), "{w}x{h} {fit:?}");
                     }
                 }
@@ -1958,13 +2603,25 @@ mod boundaries {
     #[test]
     fn exact_cover_and_contain_sizes_hold_across_a_grid_of_awkward_requests() {
         for (w, h) in [(1, 1), (1, 1000), (1000, 1), (3, 7), (100, 75), (97, 89)] {
-            for (tw, th) in [(1, 1), (7, 3), (3, 7), (1000, 1), (1, 1000), (33, 1), (5000, 2)] {
+            for (tw, th) in [
+                (1, 1),
+                (7, 3),
+                (3, 7),
+                (1000, 1),
+                (1, 1000),
+                (33, 1),
+                (5000, 2),
+            ] {
                 for fit in [Fit::Cover, Fit::Contain, Fit::Fill] {
                     let sharp = Sharp::from_bytes(solid_png(w, h)).resize(tw, th).fit(fit);
                     match sharp.png().to_vec() {
                         Ok(png) => {
                             let pixels = decode_png(&png);
-                            assert_eq!((pixels.width, pixels.height), (tw, th), "{w}x{h} -> {tw}x{th} {fit:?}");
+                            assert_eq!(
+                                (pixels.width, pixels.height),
+                                (tw, th),
+                                "{w}x{h} -> {tw}x{th} {fit:?}"
+                            );
                         }
                         // libvips refuses to scale a 1-pixel axis by thousands, and scaling a
                         // sliver can pass through a billion pixels on its way to being cropped.
@@ -1984,8 +2641,18 @@ mod boundaries {
         assert_eq!(size(image().extract(0, 0, 40, 30)), (40, 30));
         assert_eq!(size(image().extract(39, 29, 1, 1)), (1, 1));
         assert_eq!(size(image().extract(10, 0, 30, 30)), (30, 30));
-        for (l, t, w, h) in [(0, 0, 41, 30), (0, 0, 40, 31), (1, 0, 40, 30), (0, 1, 40, 30), (40, 0, 1, 1), (0, 30, 1, 1)] {
-            assert!(invalid(image().extract(l, t, w, h).to_vec()).contains("outside"), "{l},{t},{w},{h}");
+        for (l, t, w, h) in [
+            (0, 0, 41, 30),
+            (0, 0, 40, 31),
+            (1, 0, 40, 30),
+            (0, 1, 40, 30),
+            (40, 0, 1, 1),
+            (0, 30, 1, 1),
+        ] {
+            assert!(
+                invalid(image().extract(l, t, w, h).to_vec()).contains("outside"),
+                "{l},{t},{w},{h}"
+            );
         }
     }
 
@@ -1993,9 +2660,15 @@ mod boundaries {
     fn extract_with_values_that_would_overflow_is_refused() {
         let image = || Sharp::from_bytes(solid_png(40, 30));
         for (l, t, w, h) in [
-            (u32::MAX, 0, 1, 1), (0, u32::MAX, 1, 1), (0, 0, u32::MAX, 1), (0, 0, 1, u32::MAX),
-            (i32::MAX as u32, 0, i32::MAX as u32, 1), (i32::MAX as u32, i32::MAX as u32, 1, 1),
-            (1 << 31, 0, 1, 1), (0, 0, 0, 5), (0, 0, 5, 0),
+            (u32::MAX, 0, 1, 1),
+            (0, u32::MAX, 1, 1),
+            (0, 0, u32::MAX, 1),
+            (0, 0, 1, u32::MAX),
+            (i32::MAX as u32, 0, i32::MAX as u32, 1),
+            (i32::MAX as u32, i32::MAX as u32, 1, 1),
+            (1 << 31, 0, 1, 1),
+            (0, 0, 0, 5),
+            (0, 0, 5, 0),
         ] {
             invalid(image().extract(l, t, w, h).to_vec());
         }
@@ -2018,14 +2691,24 @@ mod boundaries {
 
     #[test]
     fn extract_before_a_resize_sees_the_full_size_image() {
-        let sharp = Sharp::from_bytes(solid_png(100, 75)).extract(10, 10, 80, 40).resize_width(20);
+        let sharp = Sharp::from_bytes(solid_png(100, 75))
+            .extract(10, 10, 80, 40)
+            .resize_width(20);
         assert_eq!(size(sharp), (20, 10));
-        invalid(Sharp::from_bytes(seed("baseline.jpg")).extract(0, 0, 25, 16).resize_width(4).to_vec());
+        invalid(
+            Sharp::from_bytes(seed("baseline.jpg"))
+                .extract(0, 0, 25, 16)
+                .resize_width(4)
+                .to_vec(),
+        );
     }
 
     #[test]
     fn contain_into_a_canvas_larger_than_the_input_pads_with_the_background() {
-        let canvas = Sharp::from_bytes(solid_png(4, 4)).resize(300, 200).fit(Fit::Contain).background(Color::rgb(255, 0, 0));
+        let canvas = Sharp::from_bytes(solid_png(4, 4))
+            .resize(300, 200)
+            .fit(Fit::Contain)
+            .background(Color::rgb(255, 0, 0));
         let pixels = decode_png(&canvas.png().to_vec().unwrap());
         assert_eq!((pixels.width, pixels.height), (300, 200));
         assert_eq!(pixels.at(0, 0), [255, 0, 0]);
@@ -2033,13 +2716,24 @@ mod boundaries {
 
     #[test]
     fn enormous_sizes_that_overflow_libvips_internals_are_refused_without_crashing() {
-        let outcome = Attack::bytes("png", &solid_png(8, 8), &["ops=resize:2147483647x2147483647", "fmt=png"]).timeout(20).max_rss_mb(400).run();
+        let outcome = Attack::bytes(
+            "png",
+            &solid_png(8, 8),
+            &["ops=resize:2147483647x2147483647", "fmt=png"],
+        )
+        .timeout(20)
+        .max_rss_mb(400)
+        .run();
         outcome.assert_all_err();
         for fit in ["contain", "cover", "fill", "inside", "outside"] {
-            let outcome = Attack::bytes(fit, &solid_png(8, 8), &["ops=resize:2147483647x1", &format!("fit={fit}"), "fmt=png"])
-                .timeout(20)
-                .max_rss_mb(400)
-                .run();
+            let outcome = Attack::bytes(
+                fit,
+                &solid_png(8, 8),
+                &["ops=resize:2147483647x1", &format!("fit={fit}"), "fmt=png"],
+            )
+            .timeout(20)
+            .max_rss_mb(400)
+            .run();
             outcome.assert_survived();
         }
     }
@@ -2047,12 +2741,21 @@ mod boundaries {
     #[test]
     fn oversized_output_is_refused_before_it_reaches_the_encoder() {
         for format in ["jpeg", "webp", "avif"] {
-            let outcome = Attack::bytes(format, &solid_png(8, 8), &["ops=resize:100000x100000", &format!("fmt={format}")])
-                .timeout(20)
-                .max_rss_mb(400)
-                .run();
+            let outcome = Attack::bytes(
+                format,
+                &solid_png(8, 8),
+                &["ops=resize:100000x100000", &format!("fmt={format}")],
+            )
+            .timeout(20)
+            .max_rss_mb(400)
+            .run();
             outcome.assert_all_err();
-            assert_eq!(outcome.only().kind, "OutputTooLarge", "{:?}", outcome.only());
+            assert_eq!(
+                outcome.only().kind,
+                "OutputTooLarge",
+                "{:?}",
+                outcome.only()
+            );
         }
     }
 
@@ -2076,21 +2779,41 @@ mod boundaries {
             ("noise".to_string(), noise),
             ("png header then noise".to_string(), png_header_then_noise),
         ];
-        Attack::many_bytes(files, &["fmt=png"]).timeout(60).max_rss_mb(500).run().assert_all_err();
+        Attack::many_bytes(files, &["fmt=png"])
+            .timeout(60)
+            .max_rss_mb(500)
+            .run()
+            .assert_all_err();
         // A JPEG has no checksum, so noise after its header can be decoded as image data.
         let files = vec![("jpeg header then noise".to_string(), jpeg_header_then_noise)];
-        Attack::many_bytes(files, &["fmt=png"]).timeout(60).max_rss_mb(500).run().assert_survived();
+        Attack::many_bytes(files, &["fmt=png"])
+            .timeout(60)
+            .max_rss_mb(500)
+            .run()
+            .assert_survived();
     }
 
     #[test]
     fn the_maximum_number_of_chained_operations_works() {
-        let outcome = Attack::bytes("png", &solid_png(40, 30), &["ops=flop*24;flip*20;rotate:90*20", "fmt=png"]).timeout(30).run();
+        let outcome = Attack::bytes(
+            "png",
+            &solid_png(40, 30),
+            &["ops=flop*24;flip*20;rotate:90*20", "fmt=png"],
+        )
+        .timeout(30)
+        .run();
         outcome.assert_all_ok();
     }
 
     #[test]
     fn a_long_chain_of_extracts_works() {
-        let outcome = Attack::bytes("png", &solid_png(40, 30), &["ops=extract:0,0,40,30*64", "fmt=png"]).timeout(30).run();
+        let outcome = Attack::bytes(
+            "png",
+            &solid_png(40, 30),
+            &["ops=extract:0,0,40,30*64", "fmt=png"],
+        )
+        .timeout(30)
+        .run();
         outcome.assert_all_ok();
     }
 
@@ -2103,9 +2826,21 @@ mod boundaries {
     // and flop are single settings.
     #[test]
     fn thousands_of_chained_operations_must_not_crash() {
-        for ops in ["ops=flop*20000", "ops=flip*20000", "ops=rotate:90*20000", "ops=extract:0,0,40,30*20000"] {
-            let outcome = Attack::bytes("png", &solid_png(40, 30), &[ops, "fmt=png"]).timeout(60).run();
-            assert_eq!(outcome.termination, Termination::Clean, "{ops}: {:?}", outcome.termination);
+        for ops in [
+            "ops=flop*20000",
+            "ops=flip*20000",
+            "ops=rotate:90*20000",
+            "ops=extract:0,0,40,30*20000",
+        ] {
+            let outcome = Attack::bytes("png", &solid_png(40, 30), &[ops, "fmt=png"])
+                .timeout(60)
+                .run();
+            assert_eq!(
+                outcome.termination,
+                Termination::Clean,
+                "{ops}: {:?}",
+                outcome.termination
+            );
         }
     }
 
@@ -2119,10 +2854,19 @@ mod boundaries {
         let narrow = solid_png(1, 1000);
         for (name, args) in [
             ("aspect ratio blow-up", vec!["ops=resize:5000x", "fmt=png"]),
-            ("100000 x 100000 upscale", vec!["ops=resize:100000x100000", "fmt=png"]),
-            ("10,000,000 x 10,000,000 contain", vec!["ops=resize:10000000x10000000", "fit=contain", "fmt=png"]),
+            (
+                "100000 x 100000 upscale",
+                vec!["ops=resize:100000x100000", "fmt=png"],
+            ),
+            (
+                "10,000,000 x 10,000,000 contain",
+                vec!["ops=resize:10000000x10000000", "fit=contain", "fmt=png"],
+            ),
         ] {
-            let outcome = Attack::bytes(name, &narrow, &args).timeout(10).max_rss_mb(1000).run();
+            let outcome = Attack::bytes(name, &narrow, &args)
+                .timeout(10)
+                .max_rss_mb(1000)
+                .run();
             assert!(
                 matches!(outcome.termination, Termination::Clean),
                 "{name}: {:?} after {:?}, {} MB",
@@ -2157,9 +2901,21 @@ mod boundaries {
             }
             stream.finish().unwrap();
         }
-        let outcome = Attack::bytes("png", &png, &["limit=36000000", "ops=rotate:90;resize:100x100", "fmt=jpeg"]).timeout(60).max_rss_mb(2000).run();
+        let outcome = Attack::bytes(
+            "png",
+            &png,
+            &["limit=36000000", "ops=rotate:90;resize:100x100", "fmt=jpeg"],
+        )
+        .timeout(60)
+        .max_rss_mb(2000)
+        .run();
         outcome.assert_all_ok();
-        assert!(outcome.peak_rss_mb < 100, "{} MB for a {} KB upload", outcome.peak_rss_mb, png.len() / 1024);
+        assert!(
+            outcome.peak_rss_mb < 100,
+            "{} MB for a {} KB upload",
+            outcome.peak_rss_mb,
+            png.len() / 1024
+        );
     }
 }
 
@@ -2180,18 +2936,34 @@ mod side_effects {
         let files = vec![
             ("zero width".to_string(), png_claiming(0, 10, 8, 2)),
             ("truncated".to_string(), seed("plain.png")[..600].to_vec()),
-            ("damaged jpeg".to_string(), seed("baseline.jpg")[..300].to_vec()),
+            (
+                "damaged jpeg".to_string(),
+                seed("baseline.jpg")[..300].to_vec(),
+            ),
         ];
         let outcome = Attack::many_bytes(files, &["failon=none", "fmt=png"]).run();
         outcome.assert_survived();
-        assert!(outcome.stderr.trim().is_empty(), "stderr: {}", outcome.stderr.trim());
+        assert!(
+            outcome.stderr.trim().is_empty(),
+            "stderr: {}",
+            outcome.stderr.trim()
+        );
     }
 
     #[test]
     fn overflowing_sizes_do_not_write_to_stderr() {
-        let outcome = Attack::bytes("png", &solid_png(8, 8), &["ops=resize:2147483647x2147483647", "fmt=png"]).run();
+        let outcome = Attack::bytes(
+            "png",
+            &solid_png(8, 8),
+            &["ops=resize:2147483647x2147483647", "fmt=png"],
+        )
+        .run();
         outcome.assert_survived();
-        assert!(outcome.stderr.trim().is_empty(), "stderr: {}", outcome.stderr.trim());
+        assert!(
+            outcome.stderr.trim().is_empty(),
+            "stderr: {}",
+            outcome.stderr.trim()
+        );
     }
 
     // libvips reports problems in headers as warnings and then fails without
@@ -2213,8 +2985,19 @@ mod side_effects {
 
     #[test]
     fn errors_name_the_stage_that_failed() {
-        let error = Sharp::from_bytes(b"not an image at all".to_vec()).to_vec().unwrap_err();
-        assert!(matches!(error, SharpError::Vips { operation: "load", .. }), "{error:?}");
+        let error = Sharp::from_bytes(b"not an image at all".to_vec())
+            .to_vec()
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                SharpError::Vips {
+                    operation: "load",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
         assert!(matches!(
             Sharp::from_bytes(Vec::<u8>::new()).to_vec(),
             Err(SharpError::InvalidArgument(_))
@@ -2248,7 +3031,11 @@ mod concurrency {
                         } else {
                             bytes[at] ^= 0xa5;
                         }
-                        let result = Sharp::from_bytes(bytes).fail_on(FailOn::Warning).resize(8, 8).png().to_vec();
+                        let result = Sharp::from_bytes(bytes)
+                            .fail_on(FailOn::Warning)
+                            .resize(8, 8)
+                            .png()
+                            .to_vec();
                         // Whatever the answer, it must be well formed.
                         if let Err(error) = &result {
                             assert!(!error.to_string().is_empty(), "{name}");

@@ -167,7 +167,12 @@ pub(crate) struct Resize {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Op {
     Resize(Resize),
-    Extract { left: u32, top: u32, width: u32, height: u32 },
+    Extract {
+        left: u32,
+        top: u32,
+        width: u32,
+        height: u32,
+    },
     Rotate(Angle),
     Flip,
     Flop,
@@ -248,17 +253,26 @@ impl Sharp {
     ///
     /// A pipeline has one resize, so calling this again replaces the earlier one.
     pub fn resize(self, width: u32, height: u32) -> Self {
-        self.set_resize(Resize { width: Some(width), height: Some(height) })
+        self.set_resize(Resize {
+            width: Some(width),
+            height: Some(height),
+        })
     }
 
     /// Resizes to `width`, keeping the aspect ratio.
     pub fn resize_width(self, width: u32) -> Self {
-        self.set_resize(Resize { width: Some(width), height: None })
+        self.set_resize(Resize {
+            width: Some(width),
+            height: None,
+        })
     }
 
     /// Resizes to `height`, keeping the aspect ratio.
     pub fn resize_height(self, height: u32) -> Self {
-        self.set_resize(Resize { width: None, height: Some(height) })
+        self.set_resize(Resize {
+            width: None,
+            height: Some(height),
+        })
     }
 
     /// Sets how the image fits the resize dimensions. The default is [`Fit::Cover`].
@@ -284,7 +298,12 @@ impl Sharp {
     /// Operations run in the order they're called, so this crops the image as
     /// it is at this point in the pipeline.
     pub fn extract(mut self, left: u32, top: u32, width: u32, height: u32) -> Self {
-        self.ops.push(Op::Extract { left, top, width, height });
+        self.ops.push(Op::Extract {
+            left,
+            top,
+            width,
+            height,
+        });
         self
     }
 
@@ -429,10 +448,16 @@ impl Sharp {
     /// its directory isn't. It's then overwritten in place, without that guarantee.
     pub fn to_file(self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
-        let preferred = if self.format.is_none() { Some(format_from_extension(path)?) } else { None };
+        let preferred = if self.format.is_none() {
+            Some(format_from_extension(path)?)
+        } else {
+            None
+        };
         let bytes = pipeline::run(&self, preferred)?;
-        write_atomically(path, &bytes)
-            .map_err(|source| SharpError::Io { path: path.to_path_buf(), source })
+        write_atomically(path, &bytes).map_err(|source| SharpError::Io {
+            path: path.to_path_buf(),
+            source,
+        })
     }
 }
 
@@ -485,7 +510,10 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn format_from_extension(path: &Path) -> Result<Format> {
-    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
     match extension.to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" => Ok(Format::Jpeg),
         "png" => Ok(Format::Png),
@@ -537,5 +565,5 @@ async fn run_blocking<T: Send + 'static>(
         work()
     })
     .await
-        .map_err(|error| SharpError::TaskFailed(error.to_string()))?
+    .map_err(|error| SharpError::TaskFailed(error.to_string()))?
 }

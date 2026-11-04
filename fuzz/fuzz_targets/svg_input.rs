@@ -52,23 +52,106 @@ fn tokens() -> &'static [String] {
 }
 
 const NUMBERS: &[&str] = &[
-    "0", "-1", "1", "0.5", "10", "100", "1e-9", "1e9", "1e38", "1e308", "1e309", "nan", "inf", "-inf",
-    "99999999999", "2147483648", "32768", "65536", "1.5.5", "--1", ".", "", "50%", "1e",
+    "0",
+    "-1",
+    "1",
+    "0.5",
+    "10",
+    "100",
+    "1e-9",
+    "1e9",
+    "1e38",
+    "1e308",
+    "1e309",
+    "nan",
+    "inf",
+    "-inf",
+    "99999999999",
+    "2147483648",
+    "32768",
+    "65536",
+    "1.5.5",
+    "--1",
+    ".",
+    "",
+    "50%",
+    "1e",
 ];
 const UNITS: &[&str] = &["", "", "", "px", "pt", "mm", "cm", "in", "em", "ex", "%"];
 const ELEMENTS: &[&str] = &[
-    "rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "g", "defs", "use", "symbol",
-    "marker", "pattern", "mask", "clipPath", "linearGradient", "radialGradient", "stop", "filter",
-    "feGaussianBlur", "feOffset", "feColorMatrix", "feTurbulence", "feMorphology", "feComposite",
-    "feFlood", "feMerge", "feImage", "image", "text", "tspan", "style", "switch", "a",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "path",
+    "g",
+    "defs",
+    "use",
+    "symbol",
+    "marker",
+    "pattern",
+    "mask",
+    "clipPath",
+    "linearGradient",
+    "radialGradient",
+    "stop",
+    "filter",
+    "feGaussianBlur",
+    "feOffset",
+    "feColorMatrix",
+    "feTurbulence",
+    "feMorphology",
+    "feComposite",
+    "feFlood",
+    "feMerge",
+    "feImage",
+    "image",
+    "text",
+    "tspan",
+    "style",
+    "switch",
+    "a",
 ];
 const ATTRIBUTES: &[&str] = &[
-    "x", "y", "width", "height", "r", "rx", "ry", "cx", "cy", "x1", "y1", "x2", "y2", "offset",
-    "stroke-width", "stroke-dasharray", "stroke-dashoffset", "opacity", "stdDeviation",
-    "baseFrequency", "numOctaves", "radius", "font-size", "markerWidth", "refX", "k1",
+    "x",
+    "y",
+    "width",
+    "height",
+    "r",
+    "rx",
+    "ry",
+    "cx",
+    "cy",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "offset",
+    "stroke-width",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "opacity",
+    "stdDeviation",
+    "baseFrequency",
+    "numOctaves",
+    "radius",
+    "font-size",
+    "markerWidth",
+    "refX",
+    "k1",
 ];
 const PAINTS: &[&str] = &[
-    "red", "#fff", "#12345", "rgb(1,2,3)", "none", "currentColor", "url(#a)", "url(#b) red", "url(#missing)",
+    "red",
+    "#fff",
+    "#12345",
+    "rgb(1,2,3)",
+    "none",
+    "currentColor",
+    "url(#a)",
+    "url(#b) red",
+    "url(#missing)",
 ];
 
 struct Gen<'a, 'b> {
@@ -84,15 +167,26 @@ impl Gen<'_, '_> {
     fn number(&mut self) -> String {
         match self.u.int_in_range(0..=3).unwrap_or(0) {
             0 => self.pick(NUMBERS).to_string(),
-            1 => format!("{}{}", self.u.int_in_range(-300..=3000).unwrap_or(1), self.pick(UNITS)),
-            2 => format!("{}.{}", self.u.int_in_range(0..=99).unwrap_or(0), self.u.int_in_range(0..=999).unwrap_or(0)),
+            1 => format!(
+                "{}{}",
+                self.u.int_in_range(-300..=3000).unwrap_or(1),
+                self.pick(UNITS)
+            ),
+            2 => format!(
+                "{}.{}",
+                self.u.int_in_range(0..=99).unwrap_or(0),
+                self.u.int_in_range(0..=999).unwrap_or(0)
+            ),
             _ => self.pick(NUMBERS).to_string(),
         }
     }
 
     /// `count` numbers separated by spaces.
     fn numbers(&mut self, count: usize) -> String {
-        (0..count).map(|_| self.number()).collect::<Vec<_>>().join(" ")
+        (0..count)
+            .map(|_| self.number())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     fn token(&mut self) -> String {
@@ -103,7 +197,10 @@ impl Gen<'_, '_> {
     fn path_data(&mut self) -> String {
         let mut d = String::new();
         for _ in 0..self.u.int_in_range(1..=8).unwrap_or(1) {
-            let command = self.pick(&['M', 'm', 'L', 'l', 'H', 'h', 'V', 'v', 'C', 'c', 'S', 's', 'Q', 'q', 'T', 't', 'A', 'a', 'Z', 'z']);
+            let command = self.pick(&[
+                'M', 'm', 'L', 'l', 'H', 'h', 'V', 'v', 'C', 'c', 'S', 's', 'Q', 'q', 'T', 't',
+                'A', 'a', 'Z', 'z',
+            ]);
             d.push(command);
             let count = match command.to_ascii_uppercase() {
                 'Z' => 0,
@@ -141,7 +238,10 @@ impl Gen<'_, '_> {
                 2 => ("d".to_string(), self.path_data()),
                 3 => ("transform".to_string(), self.transform()),
                 4 => ("id".to_string(), self.pick(&["a", "b", "c"]).to_string()),
-                5 => ("href".to_string(), format!("#{}", self.pick(&["a", "b", "c"]))),
+                5 => (
+                    "href".to_string(),
+                    format!("#{}", self.pick(&["a", "b", "c"])),
+                ),
                 6 => ("filter".to_string(), "url(#a)".to_string()),
                 _ => (self.pick(ATTRIBUTES).to_string(), self.number()),
             };
@@ -199,7 +299,13 @@ impl Gen<'_, '_> {
 }
 
 fn fit_from(byte: u8) -> Fit {
-    [Fit::Cover, Fit::Contain, Fit::Fill, Fit::Inside, Fit::Outside][byte as usize % 5]
+    [
+        Fit::Cover,
+        Fit::Contain,
+        Fit::Fill,
+        Fit::Inside,
+        Fit::Outside,
+    ][byte as usize % 5]
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -210,14 +316,19 @@ fuzz_target!(|data: &[u8]| {
     let svg: Vec<u8> = if data.first() == Some(&b'<') {
         data.to_vec()
     } else {
-        let mut generator = Gen { u: &mut u, out: String::new() };
+        let mut generator = Gen {
+            u: &mut u,
+            out: String::new(),
+        };
         generator.document();
         generator.out.into_bytes()
     };
     // Parameters come from what is left of the input in grammar mode, and from a
     // hash of the document in raw mode, so both are deterministic per input.
     let (width, height, fit) = if data.first() == Some(&b'<') {
-        let h = data.iter().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(*b as u32));
+        let h = data
+            .iter()
+            .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(*b as u32));
         (1 + h % 200, 1 + (h >> 8) % 200, fit_from((h >> 16) as u8))
     } else {
         (
@@ -229,7 +340,10 @@ fuzz_target!(|data: &[u8]| {
 
     let metadata = Sharp::from_bytes(svg.clone()).allow_svg().metadata();
     if let Ok(meta) = &metadata {
-        assert!(meta.width > 0 && meta.height > 0, "SVG metadata with an empty size: {meta:?}");
+        assert!(
+            meta.width > 0 && meta.height > 0,
+            "SVG metadata with an empty size: {meta:?}"
+        );
     }
 
     let result = Sharp::from_bytes(svg.clone())
@@ -242,7 +356,10 @@ fuzz_target!(|data: &[u8]| {
 
     match (&metadata, &result) {
         (Ok(meta), Err(error)) if meta.width as u64 * meta.height as u64 > LIMIT => assert!(
-            matches!(error, SharpError::InputTooLarge { .. } | SharpError::InputDimensionsTooLarge { .. }),
+            matches!(
+                error,
+                SharpError::InputTooLarge { .. } | SharpError::InputDimensionsTooLarge { .. }
+            ),
             "{}x{} is over the limit but the error is {error:?}",
             meta.width,
             meta.height
@@ -258,7 +375,11 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(bytes) = &result {
         let (w, h) = headers::dimensions(bytes).expect("output PNG has no readable header");
         if matches!(fit, Fit::Cover | Fit::Contain | Fit::Fill) {
-            assert_eq!((w, h), (width, height), "{fit:?} resize to {width}x{height} produced {w}x{h}");
+            assert_eq!(
+                (w, h),
+                (width, height),
+                "{fit:?} resize to {width}x{height} produced {w}x{h}"
+            );
         }
     }
 });

@@ -92,9 +92,19 @@ enum LimitArg {
 #[derive(Arbitrary, Debug, Clone, Copy)]
 enum ExtractArg {
     /// Fractions of the current size, so it fits by construction.
-    Inside { left: u16, top: u16, width: u16, height: u16 },
+    Inside {
+        left: u16,
+        top: u16,
+        width: u16,
+        height: u16,
+    },
     /// Arbitrary numbers, which are often outside the image or empty.
-    Raw { left: u16, top: u16, width: u16, height: u16 },
+    Raw {
+        left: u16,
+        top: u16,
+        width: u16,
+        height: u16,
+    },
 }
 
 #[derive(Arbitrary, Debug, Clone)]
@@ -218,7 +228,12 @@ fn run_case(case: &Case) -> Corpus {
             }
             Call::Extract(arg) => {
                 let (left, top, width, height) = match arg {
-                    ExtractArg::Inside { left, top, width, height } => {
+                    ExtractArg::Inside {
+                        left,
+                        top,
+                        width,
+                        height,
+                    } => {
                         let (cw, ch) = current_size(&scenario);
                         let l = fraction(left, cw.saturating_sub(1));
                         let t = fraction(top, ch.saturating_sub(1));
@@ -226,12 +241,25 @@ fn run_case(case: &Case) -> Corpus {
                         let h = 1 + fraction(height, ch.saturating_sub(t as u64 + 1));
                         (l, t, w, h)
                     }
-                    ExtractArg::Raw { left, top, width, height } => {
-                        (left as u32 % 700, top as u32 % 700, width as u32 % 700, height as u32 % 700)
-                    }
+                    ExtractArg::Raw {
+                        left,
+                        top,
+                        width,
+                        height,
+                    } => (
+                        left as u32 % 700,
+                        top as u32 % 700,
+                        width as u32 % 700,
+                        height as u32 % 700,
+                    ),
                 };
                 sharp = sharp.extract(left, top, width, height);
-                scenario.steps.push(Step::Extract { left, top, width, height });
+                scenario.steps.push(Step::Extract {
+                    left,
+                    top,
+                    width,
+                    height,
+                });
             }
             Call::Rotate(a) => {
                 sharp = sharp.rotate(angle(a));
@@ -273,7 +301,12 @@ fn run_case(case: &Case) -> Corpus {
         return Corpus::Reject;
     }
 
-    let describe = || format!("seed {} ({:?}), calls {:#?}\nmodel: {:?}", seed.name, seed.kind, calls, expected);
+    let describe = || {
+        format!(
+            "seed {} ({:?}), calls {:#?}\nmodel: {:?}",
+            seed.name, seed.kind, calls, expected
+        )
+    };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sharp.clone().to_vec()));
     let result = match result {
         Ok(result) => result,
@@ -304,21 +337,33 @@ fn run_case(case: &Case) -> Corpus {
 
 /// Mirrors `Sharp::resize*`: a pipeline has one resize and the last call wins.
 fn set_resize(scenario: &mut Scenario, width: Option<u32>, height: Option<u32>) {
-    scenario.steps.retain(|step| !matches!(step, Step::Resize { .. }));
+    scenario
+        .steps
+        .retain(|step| !matches!(step, Step::Resize { .. }));
     scenario.steps.push(Step::Resize { width, height });
 }
 
 /// A conservative current size (the low end of the model's range) for building
 /// in-bounds extracts. Falls back to 1x1 if the model can't say.
 fn current_size(scenario: &Scenario) -> (u64, u64) {
-    let probe = Scenario { format: Some(Format::Png), quality: None, limit: 0, ..scenario.clone() };
+    let probe = Scenario {
+        format: Some(Format::Png),
+        quality: None,
+        limit: 0,
+        ..scenario.clone()
+    };
     match model::expect(&probe) {
         Expect::Ok { size, .. } => (size.w.lo, size.h.lo),
         _ => (1, 1),
     }
 }
 
-fn check_output(bytes: &[u8], format: Format, size: Option<model::Size>, describe: &dyn Fn() -> String) {
+fn check_output(
+    bytes: &[u8],
+    format: Format,
+    size: Option<model::Size>,
+    describe: &dyn Fn() -> String,
+) {
     let kind = match format {
         Format::Jpeg => Kind::Jpeg,
         Format::Png => Kind::Png,
@@ -326,9 +371,18 @@ fn check_output(bytes: &[u8], format: Format, size: Option<model::Size>, describ
         Format::Avif => Kind::Avif,
         _ => unreachable!(),
     };
-    assert_eq!(headers::sniff(bytes), Some(kind), "WRONG OUTPUT FORMAT\n{}", describe());
+    assert_eq!(
+        headers::sniff(bytes),
+        Some(kind),
+        "WRONG OUTPUT FORMAT\n{}",
+        describe()
+    );
     let Some((width, height)) = headers::dimensions(bytes) else {
-        panic!("OUTPUT HEADER UNREADABLE ({} bytes)\n{}", bytes.len(), describe());
+        panic!(
+            "OUTPUT HEADER UNREADABLE ({} bytes)\n{}",
+            bytes.len(),
+            describe()
+        );
     };
     if let Some(size) = size {
         assert!(

@@ -19,11 +19,16 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
-    let metadata = Sharp::from_bytes(data.to_vec())
-        .allow_svg().metadata();
+    let metadata = Sharp::from_bytes(data.to_vec()).allow_svg().metadata();
     if let Ok(meta) = &metadata {
-        assert!(meta.width > 0 && meta.height > 0, "metadata with an empty size: {meta:?}");
-        assert!(meta.channels > 0 && meta.pages > 0, "metadata without bands or pages: {meta:?}");
+        assert!(
+            meta.width > 0 && meta.height > 0,
+            "metadata with an empty size: {meta:?}"
+        );
+        assert!(
+            meta.channels > 0 && meta.pages > 0,
+            "metadata without bands or pages: {meta:?}"
+        );
     }
 
     // Forgiving decode: as much as possible, then a small resize.
@@ -39,7 +44,10 @@ fuzz_target!(|data: &[u8]| {
     match (&metadata, &lenient) {
         (Ok(meta), Err(error)) if meta.width as u64 * meta.height as u64 > LIMIT => {
             assert!(
-                matches!(error, SharpError::InputTooLarge { .. } | SharpError::InputDimensionsTooLarge { .. }),
+                matches!(
+                    error,
+                    SharpError::InputTooLarge { .. } | SharpError::InputDimensionsTooLarge { .. }
+                ),
                 "{}x{} is over the limit but the error is {error:?}",
                 meta.width,
                 meta.height
@@ -54,7 +62,8 @@ fuzz_target!(|data: &[u8]| {
         _ => {}
     }
     if let Ok(bytes) = &lenient {
-        let (width, height) = headers::dimensions(bytes).expect("output PNG has no readable header");
+        let (width, height) =
+            headers::dimensions(bytes).expect("output PNG has no readable header");
         assert!(
             (1..=24).contains(&width) && (1..=24).contains(&height) && width.max(height) == 24,
             "resize(24, 24) Inside produced {width}x{height}"
