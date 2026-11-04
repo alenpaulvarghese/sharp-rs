@@ -233,12 +233,22 @@ impl Sharp {
         }
     }
 
-    /// Reads the input from a file.
+    /// Reads the input from a file, which must be a regular file. The format is
+    /// worked out from its contents and not its name.
     pub fn from_path(path: impl AsRef<Path>) -> Self {
         Self::new(Input::Path(path.as_ref().to_path_buf()))
     }
 
     /// Reads the input from encoded image bytes.
+    ///
+    /// ```no_run
+    /// # fn main() -> sharp_rs::Result<()> {
+    /// # let upload: Vec<u8> = Vec::new();
+    /// let metadata = sharp_rs::Sharp::from_bytes(upload).metadata()?;
+    /// println!("{}x{} {}", metadata.width, metadata.height, metadata.format);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn from_bytes(bytes: impl Into<Vec<u8>>) -> Self {
         Self::new(Input::Bytes(Arc::new(bytes.into())))
     }
@@ -251,7 +261,22 @@ impl Sharp {
 
     /// Resizes to `width` x `height`, as decided by [`fit`](Self::fit).
     ///
-    /// A pipeline has one resize, so calling this again replaces the earlier one.
+    /// A pipeline has one resize, so calling this again replaces the earlier one, at
+    /// the new position in the pipeline. Decoding at a reduced size only happens when
+    /// the resize comes before any [`extract`](Self::extract).
+    ///
+    /// ```no_run
+    /// use sharp_rs::{Color, Fit, Sharp};
+    ///
+    /// # fn main() -> sharp_rs::Result<()> {
+    /// Sharp::from_path("input.jpg")
+    ///     .resize(800, 600)
+    ///     .fit(Fit::Contain)
+    ///     .background(Color::WHITE)
+    ///     .to_file("letterboxed.png")?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn resize(self, width: u32, height: u32) -> Self {
         self.set_resize(Resize {
             width: Some(width),
