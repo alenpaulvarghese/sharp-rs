@@ -1,0 +1,378 @@
+//! The only module that touches libvips directly. Everything here turns raw
+//! pointers into owned values, so the rest of the crate is safe Rust.
+
+use crate::error::{Result, SharpError};
+use libvips_sys::*;
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::path::Path;
+use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
+
+/// Terminates the variable argument list of a libvips call.
+const END: *const c_char = null();
+
+fn init() -> Result<()> {
+    static INIT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+    INIT.get_or_init(|| match unsafe { vips_init(c"sharp-rs".as_ptr()) } {
+        0 => Ok(()),
+        _ => Err(take_error()),
+    })
+    .clone()
+    .map_err(|message| SharpError::Vips { operation: "init", message })
+}
+
+/// Runs `work` with libvips ready on this thread, then frees its per-thread state.
+pub(crate) fn with_vips<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    struct ThreadShutdown;
+    impl Drop for ThreadShutdown {
+        fn drop(&mut self) {
+            unsafe { vips_thread_shutdown() };
+        }
+    }
+
+    init()?;
+    let _shutdown = ThreadShutdown;
+    work()
+}
+
+/// Takes libvips' error text. The buffer is shared by the whole process, so a
+/// pipeline failing at the same moment may already have taken this one's text.
+fn take_error() -> String {
+    const NO_DETAILS: &str = "libvips gave no details";
+    unsafe {
+        let buffer = vips_error_buffer_copy();
+        if buffer.is_null() {
+            return NO_DETAILS.to_string();
+        }
+        let message = CStr::from_ptr(buffer).to_string_lossy().trim().to_string();
+        g_free(buffer as *mut c_void);
+        if message.is_empty() {
+            NO_DETAILS.to_string()
+        } else {
+            message
+        }
+    }
+}
+
+fn vips_error(operation: &'static str) -> SharpError {
+    SharpError::Vips { operation, message: take_error() }
+}
+
+fn path_to_cstring(path: &Path) -> Result<CString> {
+    #[cfg(unix)]
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec();
+    // libvips takes UTF-8 file names on Windows.
+    #[cfg(not(unix))]
+    let bytes = path
+        .to_str()
+        .ok_or_else(|| {
+            SharpError::InvalidArgument(format!("path is not valid UTF-8: {}", path.display()))
+        })?
+        .as_bytes()
+        .to_vec();
+
+    CString::new(bytes).map_err(|_| {
+        SharpError::InvalidArgument(format!("path contains a NUL byte: {}", path.display()))
+    })
+}
+
+/// Where an image's encoded bytes come from.
+///
+/// Reading through a source treats the path as a plain file name, whereas
+/// `vips_image_new_from_file` would parse `photo[Q=1].jpg` as load options.
+pub(crate) struct Source {
+    ptr: *mut VipsSource,
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        unsafe { g_object_unref(self.ptr as *mut c_void) };
+    }
+}
+
+impl Source {
+    pub(crate) fn from_path(path: &Path) -> Result<Self> {
+        let c_path = path_to_cstring(path)?;
+        // libvips' error for this wouldn't name the file, and may not survive
+        // a concurrent failure, so check it here where the error is reliable.
+        std::fs::metadata(path)
+            .map_err(|source| SharpError::Io { path: path.to_path_buf(), source })?;
+        let ptr = unsafe { vips_source_new_from_file(c_path.as_ptr()) };
+        if ptr.is_null() {
+            return Err(vips_error("open"));
+        }
+        Ok(Self { ptr })
+    }
+
+    /// Copies `bytes` into a blob libvips owns. Images and cached operations can
+    /// outlive this call, so they mustn't borrow memory Rust is going to free.
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        unsafe {
+            let blob = vips_blob_copy(bytes.as_ptr() as *const c_void, bytes.len());
+            if blob.is_null() {
+                return Err(vips_error("open"));
+            }
+            let ptr = vips_source_new_from_blob(blob);
+            vips_area_unref(blob);
+            if ptr.is_null() {
+                return Err(vips_error("open"));
+            }
+            Ok(Self { ptr })
+        }
+    }
+}
+
+/// An owned reference to a libvips image. Images are never shared between
+/// threads: each pipeline is built and dropped inside one blocking call.
+pub(crate) struct Image {
+    ptr: *mut VipsImage,
+}
+
+impl Drop for Image {
+    fn drop(&mut self) {
+        unsafe { g_object_unref(self.ptr as *mut c_void) };
+    }
+}
+
+/// Runs an operation that produces an image through an out pointer.
+fn operation(
+    name: &'static str,
+    call: impl FnOnce(*mut *mut VipsImage) -> c_int,
+) -> Result<Image> {
+    let mut out = null_mut();
+    if call(&mut out) != 0 || out.is_null() {
+        return Err(vips_error(name));
+    }
+    Ok(Image { ptr: out })
+}
+
+impl Image {
+    pub(crate) fn from_source(source: &Source) -> Result<Self> {
+        let ptr = unsafe { vips_image_new_from_source(source.ptr, c"".as_ptr(), END) };
+        if ptr.is_null() {
+            return Err(vips_error("load"));
+        }
+        Ok(Self { ptr })
+    }
+
+    pub(crate) fn width(&self) -> i32 {
+        unsafe { vips_image_get_width(self.ptr) }
+    }
+
+    pub(crate) fn height(&self) -> i32 {
+        unsafe { vips_image_get_height(self.ptr) }
+    }
+
+    pub(crate) fn bands(&self) -> i32 {
+        unsafe { vips_image_get_bands(self.ptr) }
+    }
+
+    pub(crate) fn has_alpha(&self) -> bool {
+        unsafe { vips_image_hasalpha(self.ptr) != 0 }
+    }
+
+    pub(crate) fn pages(&self) -> i32 {
+        unsafe { vips_image_get_n_pages(self.ptr) }
+    }
+
+    pub(crate) fn interpretation(&self) -> i32 {
+        unsafe { vips_image_get_interpretation(self.ptr) }
+    }
+
+    pub(crate) fn is_16_bit(&self) -> bool {
+        matches!(self.interpretation(), VIPS_INTERPRETATION_RGB16 | VIPS_INTERPRETATION_GREY16)
+    }
+
+    pub(crate) fn is_cmyk(&self) -> bool {
+        self.interpretation() == VIPS_INTERPRETATION_CMYK
+    }
+
+    pub(crate) fn is_labs_or_grey16(&self) -> bool {
+        matches!(self.interpretation(), VIPS_INTERPRETATION_LABS | VIPS_INTERPRETATION_GREY16)
+    }
+
+    pub(crate) fn has_icc_profile(&self) -> bool {
+        unsafe { vips_image_get_typeof(self.ptr, c"icc-profile-data".as_ptr()) != 0 }
+    }
+
+    /// The EXIF orientation tag, if the image has one.
+    pub(crate) fn orientation(&self) -> Option<u8> {
+        unsafe {
+            if vips_image_get_typeof(self.ptr, c"orientation".as_ptr()) == 0 {
+                return None;
+            }
+            u8::try_from(vips_image_get_orientation(self.ptr)).ok()
+        }
+    }
+
+    /// The name of the libvips loader that decoded this image, such as `jpegload_source`.
+    pub(crate) fn loader(&self) -> Option<String> {
+        let mut value = null();
+        unsafe {
+            if vips_image_get_string(self.ptr, c"vips-loader".as_ptr(), &mut value) != 0
+                || value.is_null()
+            {
+                return None;
+            }
+            Some(CStr::from_ptr(value).to_string_lossy().into_owned())
+        }
+    }
+
+    pub(crate) fn resize(&self, hscale: f64, vscale: f64) -> Result<Self> {
+        operation("resize", |out| unsafe {
+            vips_resize(self.ptr, out, hscale, c"vscale".as_ptr(), vscale, END)
+        })
+    }
+
+    pub(crate) fn extract(&self, left: i32, top: i32, width: i32, height: i32) -> Result<Self> {
+        operation("extract", |out| unsafe {
+            vips_extract_area(self.ptr, out, left, top, width, height, END)
+        })
+    }
+
+    pub(crate) fn embed(
+        &self,
+        left: i32,
+        top: i32,
+        width: i32,
+        height: i32,
+        background: &[f64],
+    ) -> Result<Self> {
+        operation("embed", |out| unsafe {
+            let colour = vips_array_double_new(background.as_ptr(), background.len() as c_int);
+            let status = vips_embed(
+                self.ptr,
+                out,
+                left,
+                top,
+                width,
+                height,
+                c"extend".as_ptr(),
+                VIPS_EXTEND_BACKGROUND,
+                c"background".as_ptr(),
+                colour,
+                END,
+            );
+            vips_area_unref(colour);
+            status
+        })
+    }
+
+    /// `angle` is one of the `VIPS_ANGLE_*` constants.
+    pub(crate) fn rotate(&self, angle: c_int) -> Result<Self> {
+        operation("rotate", |out| unsafe { vips_rot(self.ptr, out, angle, END) })
+    }
+
+    pub(crate) fn flip_vertical(&self) -> Result<Self> {
+        operation("flip", |out| unsafe {
+            vips_flip(self.ptr, out, VIPS_DIRECTION_VERTICAL, END)
+        })
+    }
+
+    pub(crate) fn flip_horizontal(&self) -> Result<Self> {
+        operation("flop", |out| unsafe {
+            vips_flip(self.ptr, out, VIPS_DIRECTION_HORIZONTAL, END)
+        })
+    }
+
+    pub(crate) fn auto_orient(&self) -> Result<Self> {
+        operation("auto-orient", |out| unsafe { vips_autorot(self.ptr, out, END) })
+    }
+
+    pub(crate) fn add_alpha(&self) -> Result<Self> {
+        operation("add alpha", |out| unsafe { vips_addalpha(self.ptr, out, END) })
+    }
+
+    /// Runs `work` with alpha premultiplied, so that transparent pixels don't
+    /// bleed their colour into opaque neighbours when pixels are blended.
+    pub(crate) fn premultiplied(&self, work: impl FnOnce(&Self) -> Result<Self>) -> Result<Self> {
+        let format = unsafe { vips_image_get_format(self.ptr) };
+        let premultiplied = operation("premultiply", |out| unsafe {
+            vips_premultiply(self.ptr, out, END)
+        })?
+        .cast(format)?;
+        let worked = work(&premultiplied)?;
+        operation("unpremultiply", |out| unsafe {
+            vips_unpremultiply(worked.ptr, out, END)
+        })?
+        .cast(format)
+    }
+
+    fn cast(&self, format: c_int) -> Result<Self> {
+        operation("cast", |out| unsafe { vips_cast(self.ptr, out, format, END) })
+    }
+
+    /// Converts to `profile` using the image's embedded ICC profile.
+    pub(crate) fn transform_embedded_profile(&self, profile: &CStr) -> Result<Self> {
+        let depth: c_int = if self.is_16_bit() { 16 } else { 8 };
+        operation("icc transform", |out| unsafe {
+            vips_icc_transform(
+                self.ptr,
+                out,
+                profile.as_ptr(),
+                c"embedded".as_ptr(),
+                1 as c_int,
+                c"depth".as_ptr(),
+                depth,
+                c"intent".as_ptr(),
+                VIPS_INTENT_PERCEPTUAL,
+                END,
+            )
+        })
+    }
+
+    /// Converts CMYK to `profile` using libvips' built-in CMYK profile.
+    pub(crate) fn transform_from_cmyk(&self, profile: &CStr) -> Result<Self> {
+        operation("icc transform", |out| unsafe {
+            vips_icc_transform(
+                self.ptr,
+                out,
+                profile.as_ptr(),
+                c"input_profile".as_ptr(),
+                c"cmyk".as_ptr(),
+                c"intent".as_ptr(),
+                VIPS_INTENT_PERCEPTUAL,
+                END,
+            )
+        })
+    }
+
+    /// Converts to 8-bit sRGB, which is what sharp outputs by default.
+    pub(crate) fn into_srgb(self) -> Result<Self> {
+        let source = self.interpretation();
+        if source == VIPS_INTERPRETATION_sRGB {
+            return Ok(self);
+        }
+        operation("colourspace", |out| unsafe {
+            vips_colourspace(
+                self.ptr,
+                out,
+                VIPS_INTERPRETATION_sRGB,
+                c"source_space".as_ptr(),
+                source,
+                END,
+            )
+        })
+    }
+
+    /// Encodes to a libvips save string such as `.jpg[Q=80]`.
+    pub(crate) fn encode(&self, save_string: &CStr) -> Result<Vec<u8>> {
+        let mut buffer: *mut c_void = null_mut();
+        let mut length = 0;
+        unsafe {
+            let status = vips_image_write_to_buffer(
+                self.ptr,
+                save_string.as_ptr(),
+                &mut buffer,
+                &mut length,
+                END,
+            );
+            if status != 0 || buffer.is_null() {
+                return Err(vips_error("encode"));
+            }
+            let bytes = std::slice::from_raw_parts(buffer as *const u8, length).to_vec();
+            g_free(buffer);
+            Ok(bytes)
+        }
+    }
+}

@@ -1,0 +1,583 @@
+mod common;
+
+use common::*;
+use sharp_rs::{Angle, Color, Fit, Format, Sharp, SharpError};
+
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+
+fn dimensions(sharp: Sharp) -> (u32, u32) {
+    let pixels = decode_png(&sharp.png().to_vec().unwrap());
+    (pixels.width, pixels.height)
+}
+
+/// 40x20 with a red left half and a blue right half.
+fn halves() -> Sharp {
+    Sharp::from_bytes(rgb_png(40, 20, |x, _| if x < 20 { RED } else { BLUE }))
+}
+
+fn invalid_argument(result: sharp_rs::Result<Vec<u8>>) -> String {
+    match result {
+        Err(SharpError::InvalidArgument(message)) => message,
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+}
+
+mod resize {
+    use super::*;
+
+    fn resized(fit: Fit) -> (u32, u32) {
+        dimensions(Sharp::from_bytes(solid_png(400, 300)).resize(100, 100).fit(fit))
+    }
+
+    #[test]
+    fn cover_crops_to_exact_dimensions() {
+        assert_eq!(resized(Fit::Cover), (100, 100));
+    }
+
+    #[test]
+    fn cover_is_the_default() {
+        assert_eq!(dimensions(Sharp::from_bytes(solid_png(400, 300)).resize(100, 100)), (100, 100));
+    }
+
+    #[test]
+    fn contain_pads_to_exact_dimensions() {
+        assert_eq!(resized(Fit::Contain), (100, 100));
+    }
+
+    #[test]
+    fn fill_stretches_to_exact_dimensions() {
+        assert_eq!(resized(Fit::Fill), (100, 100));
+    }
+
+    #[test]
+    fn inside_fits_within_the_box() {
+        assert_eq!(resized(Fit::Inside), (100, 75));
+    }
+
+    #[test]
+    fn outside_covers_the_box() {
+        assert_eq!(resized(Fit::Outside), (133, 100));
+    }
+
+    #[test]
+    fn one_dimension_keeps_the_aspect_ratio() {
+        let source = || Sharp::from_bytes(solid_png(400, 300));
+        assert_eq!(dimensions(source().resize_width(200)), (200, 150));
+        assert_eq!(dimensions(source().resize_height(150)), (200, 150));
+    }
+
+    #[test]
+    fn enlarges_by_default() {
+        assert_eq!(dimensions(Sharp::from_bytes(solid_png(10, 10)).resize_width(40)), (40, 40));
+    }
+
+    #[test]
+    fn without_enlargement_keeps_small_images() {
+        let image = Sharp::from_bytes(solid_png(10, 10)).resize_width(40).without_enlargement();
+        assert_eq!(dimensions(image), (10, 10));
+    }
+
+    #[test]
+    fn a_later_resize_replaces_the_earlier_one() {
+        let image = Sharp::from_bytes(solid_png(100, 100)).resize_width(10).resize_width(50);
+        assert_eq!(dimensions(image), (50, 50));
+    }
+
+    #[test]
+    fn fit_applies_regardless_of_call_order() {
+        let image = Sharp::from_bytes(solid_png(400, 300)).fit(Fit::Inside).resize(100, 100);
+        assert_eq!(dimensions(image), (100, 75));
+    }
+
+    #[test]
+    fn cover_crops_from_the_centre() {
+        // A blue stripe down the middle, and only that survives a centred square crop.
+        let image = rgb_png(300, 100, |x, _| if (100..200).contains(&x) { BLUE } else { RED });
+        let pixels = decode_png(&Sharp::from_bytes(image).resize(100, 100).png().to_vec().unwrap());
+        assert_close(pixels.at(50, 50), &BLUE, 2);
+        assert_close(pixels.at(5, 50), &BLUE, 2);
+        assert_close(pixels.at(95, 50), &BLUE, 2);
+    }
+
+    #[test]
+    fn contain_pads_with_the_background_colour() {
+        let output = Sharp::from_bytes(solid_png(100, 50))
+            .resize(100, 100)
+            .fit(Fit::Contain)
+            .background(Color::rgb(0, 255, 0))
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&output);
+        assert_close(pixels.at(50, 5), &[0, 255, 0], 0);
+        assert_close(pixels.at(50, 50), &[128, 128, 128], 1);
+    }
+
+    #[test]
+    fn contain_with_a_transparent_background_adds_alpha() {
+        let output = Sharp::from_bytes(solid_png(100, 50))
+            .resize(100, 100)
+            .fit(Fit::Contain)
+            .background(Color::TRANSPARENT)
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&output);
+        assert_eq!(pixels.channels, 4);
+        assert_eq!(pixels.at(50, 5)[3], 0);
+        assert_eq!(pixels.at(50, 50)[3], 255);
+    }
+
+    #[test]
+    fn transparent_pixels_do_not_bleed_colour_when_resizing() {
+        // Half opaque white, half fully transparent *black*. Without premultiplied
+        // alpha, the edge would blend towards black and show a dark halo.
+        let image = rgba_png(100, 10, |x, _| if x < 50 { [255, 255, 255, 255] } else { [0, 0, 0, 0] });
+        let output = Sharp::from_bytes(image).resize_width(25).png().to_vec().unwrap();
+        let pixels = decode_png(&output);
+        for x in 0..pixels.width {
+            let pixel = pixels.at(x, 1);
+            if pixel[3] > 16 {
+                assert!(pixel[0] >= 240, "dark fringe at x={x}: {pixel:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_zero_dimensions() {
+        let result = Sharp::from_bytes(solid_png(10, 10)).resize(0, 10).png().to_vec();
+        assert!(invalid_argument(result).contains("greater than zero"));
+    }
+}
+
+mod extract {
+    use super::*;
+
+    #[test]
+    fn returns_the_requested_region() {
+        let output = halves().extract(20, 5, 10, 10).png().to_vec().unwrap();
+        let pixels = decode_png(&output);
+        assert_eq!((pixels.width, pixels.height), (10, 10));
+        assert_close(pixels.at(5, 5), &BLUE, 0);
+    }
+
+    #[test]
+    fn out_of_bounds_explains_the_problem() {
+        let message = invalid_argument(halves().extract(30, 0, 20, 20).png().to_vec());
+        assert!(message.contains("20x20 at (30, 0)") && message.contains("40x20"), "{message}");
+    }
+
+    #[test]
+    fn rejects_zero_dimensions() {
+        let result = halves().extract(0, 0, 0, 10).png().to_vec();
+        assert!(invalid_argument(result).contains("greater than zero"));
+    }
+
+    #[test]
+    fn rejects_values_libvips_cannot_represent() {
+        let result = halves().extract(u32::MAX, 0, 1, 1).png().to_vec();
+        assert!(invalid_argument(result).contains("too large"));
+    }
+
+    #[test]
+    fn can_run_before_and_after_a_resize() {
+        let image = Sharp::from_bytes(solid_png(100, 100))
+            .extract(0, 0, 50, 50)
+            .resize_width(20)
+            .extract(0, 0, 10, 5);
+        assert_eq!(dimensions(image), (10, 5));
+    }
+}
+
+mod orientation {
+    use super::*;
+
+    #[test]
+    fn rotate_turns_clockwise() {
+        let pixels = decode_png(&halves().rotate(Angle::D90).png().to_vec().unwrap());
+        assert_eq!((pixels.width, pixels.height), (20, 40));
+        assert_close(pixels.at(10, 5), &RED, 0);
+        assert_close(pixels.at(10, 35), &BLUE, 0);
+    }
+
+    #[test]
+    fn rotate_180_and_270() {
+        let half_turn = decode_png(&halves().rotate(Angle::D180).png().to_vec().unwrap());
+        assert_eq!((half_turn.width, half_turn.height), (40, 20));
+        assert_close(half_turn.at(5, 10), &BLUE, 0);
+
+        let three_quarters = decode_png(&halves().rotate(Angle::D270).png().to_vec().unwrap());
+        assert_eq!((three_quarters.width, three_quarters.height), (20, 40));
+        assert_close(three_quarters.at(10, 5), &BLUE, 0);
+    }
+
+    #[test]
+    fn operations_run_in_call_order() {
+        let rotated_first = halves().rotate(Angle::D90).extract(0, 0, 20, 10);
+        assert_eq!(dimensions(rotated_first), (20, 10));
+
+        let extracted_first = halves().extract(0, 0, 20, 10).rotate(Angle::D90);
+        assert_eq!(dimensions(extracted_first), (10, 20));
+    }
+
+    #[test]
+    fn flip_swaps_top_and_bottom() {
+        let image = rgb_png(10, 10, |_, y| if y < 5 { RED } else { BLUE });
+        let pixels = decode_png(&Sharp::from_bytes(image).flip().png().to_vec().unwrap());
+        assert_close(pixels.at(5, 2), &BLUE, 0);
+    }
+
+    #[test]
+    fn flop_swaps_left_and_right() {
+        let pixels = decode_png(&halves().flop().png().to_vec().unwrap());
+        assert_close(pixels.at(5, 10), &BLUE, 0);
+    }
+
+    #[test]
+    fn auto_orient_applies_the_exif_tag() {
+        let output = Sharp::from_path(fixture("orientation-6.jpg")).auto_orient().png().to_vec();
+        let pixels = decode_png(&output.unwrap());
+        assert_eq!((pixels.width, pixels.height), (20, 40));
+        assert_close(pixels.at(10, 5), &RED, 8);
+        assert_close(pixels.at(10, 35), &BLUE, 8);
+    }
+
+    #[test]
+    fn auto_orient_runs_first_wherever_it_is_called() {
+        let image = Sharp::from_path(fixture("orientation-6.jpg")).extract(0, 0, 20, 40).auto_orient();
+        assert_eq!(dimensions(image), (20, 40));
+    }
+
+    #[test]
+    fn without_auto_orient_pixels_are_left_as_stored() {
+        let image = Sharp::from_path(fixture("orientation-6.jpg"));
+        assert_eq!(dimensions(image), (40, 20));
+    }
+}
+
+mod output {
+    use super::*;
+
+    #[test]
+    fn writes_each_format() {
+        let source = || Sharp::from_bytes(solid_png(16, 16));
+        assert!(source().jpeg().to_vec().unwrap().starts_with(&[0xff, 0xd8, 0xff]));
+        assert!(source().png().to_vec().unwrap().starts_with(b"\x89PNG"));
+        let webp = source().webp().to_vec().unwrap();
+        assert!(webp.starts_with(b"RIFF") && &webp[8..12] == b"WEBP");
+        let avif = source().avif().to_vec().unwrap();
+        assert_eq!(&avif[4..12], b"ftypavif");
+    }
+
+    #[test]
+    fn format_selects_like_the_shorthand_methods() {
+        let output = Sharp::from_bytes(solid_png(8, 8)).format(Format::Webp).to_vec().unwrap();
+        assert_eq!(&output[8..12], b"WEBP");
+    }
+
+    #[test]
+    fn keeps_the_input_format_when_none_is_set() {
+        let jpeg = Sharp::from_bytes(solid_png(8, 8)).jpeg().to_vec().unwrap();
+        let again = Sharp::from_bytes(jpeg).resize_width(4).to_vec().unwrap();
+        assert!(again.starts_with(&[0xff, 0xd8, 0xff]));
+
+        let avif = Sharp::from_bytes(solid_png(16, 16)).avif().to_vec().unwrap();
+        let again = Sharp::from_bytes(avif).to_vec().unwrap();
+        assert_eq!(&again[4..12], b"ftypavif");
+    }
+
+    #[test]
+    fn formats_it_cannot_write_must_be_chosen_explicitly() {
+        let message = invalid_argument(Sharp::from_path(fixture("animated.gif")).to_vec());
+        assert!(message.contains("gif") && message.contains(".png()"), "{message}");
+        assert!(Sharp::from_path(fixture("animated.gif")).png().to_vec().is_ok());
+    }
+
+    #[test]
+    fn quality_changes_the_output_size() {
+        let noise = rgb_png(64, 64, |x, y| [(x * 37) as u8, (y * 91) as u8, (x * y) as u8]);
+        for format in [Format::Jpeg, Format::Webp, Format::Avif] {
+            let encode = |q| Sharp::from_bytes(noise.clone()).format(format).quality(q).to_vec().unwrap();
+            assert!(encode(90).len() > encode(10).len(), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn default_quality_matches_sharp() {
+        let noise = rgb_png(64, 64, |x, y| [(x * 37) as u8, (y * 91) as u8, (x * y) as u8]);
+        for (format, quality) in [(Format::Jpeg, 80), (Format::Webp, 80), (Format::Avif, 50)] {
+            let default = Sharp::from_bytes(noise.clone()).format(format).to_vec().unwrap();
+            let explicit = Sharp::from_bytes(noise.clone()).format(format).quality(quality).to_vec().unwrap();
+            assert_eq!(default, explicit, "{format:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_out_of_range_quality() {
+        for quality in [0, 101] {
+            let result = Sharp::from_bytes(solid_png(8, 8)).jpeg().quality(quality).to_vec();
+            assert!(invalid_argument(result).contains("between 1 and 100"));
+        }
+    }
+
+    #[test]
+    fn png_rejects_a_quality_setting() {
+        let result = Sharp::from_bytes(solid_png(8, 8)).png().quality(80).to_vec();
+        assert!(invalid_argument(result).contains("lossless"));
+    }
+
+    #[test]
+    fn strips_metadata_by_default() {
+        let output = Sharp::from_path(fixture("orientation-6.jpg")).jpeg().to_vec().unwrap();
+        assert_eq!(Sharp::from_bytes(output).metadata().unwrap().orientation, None);
+    }
+
+    #[test]
+    fn to_file_chooses_the_format_from_the_extension() {
+        for (name, format) in [("a.jpg", "jpeg"), ("a.JPEG", "jpeg"), ("a.png", "png"), ("a.webp", "webp"), ("a.avif", "heif")] {
+            let path = temp_path(name);
+            Sharp::from_bytes(solid_png(16, 16)).to_file(&path).unwrap();
+            assert_eq!(Sharp::from_path(&path).metadata().unwrap().format, format, "{name}");
+        }
+    }
+
+    #[test]
+    fn to_file_prefers_an_explicit_format_over_the_extension() {
+        let path = temp_path("a.jpg");
+        Sharp::from_bytes(solid_png(16, 16)).png().to_file(&path).unwrap();
+        assert_eq!(Sharp::from_path(&path).metadata().unwrap().format, "png");
+    }
+
+    #[test]
+    fn to_file_rejects_an_unknown_extension() {
+        let result = Sharp::from_bytes(solid_png(8, 8)).to_file(temp_path("a.bmp"));
+        assert!(matches!(result, Err(SharpError::InvalidArgument(_))), "{result:?}");
+    }
+
+    #[test]
+    fn to_file_can_overwrite_its_own_input() {
+        let path = temp_path("same.png");
+        std::fs::write(&path, solid_png(20, 20)).unwrap();
+        Sharp::from_path(&path).resize_width(10).to_file(&path).unwrap();
+        assert_eq!(Sharp::from_path(&path).metadata().unwrap().width, 10);
+    }
+
+    #[test]
+    fn to_file_reports_io_errors_with_the_path() {
+        let path = temp_path("missing-dir").join("a.png");
+        let error = Sharp::from_bytes(solid_png(8, 8)).to_file(&path).unwrap_err();
+        assert!(matches!(error, SharpError::Io { .. }), "{error:?}");
+        assert!(error.to_string().contains("missing-dir"), "{error}");
+    }
+}
+
+mod colour {
+    use super::*;
+
+    #[test]
+    fn cmyk_is_converted_to_srgb() {
+        let output = Sharp::from_path(fixture("cmyk.jpg")).png().to_vec().unwrap();
+        let pixels = decode_png(&output);
+        assert_eq!(pixels.channels, 3);
+        // The saturated red and blue should stay recognisably red and blue.
+        let (red, blue) = (pixels.at(5, 10), pixels.at(35, 10));
+        assert!(red[0] > red[1] && red[0] > red[2], "{red:?}");
+        assert!(blue[2] > blue[0] && blue[2] > blue[1], "{blue:?}");
+    }
+
+    #[test]
+    fn embedded_profiles_are_converted_before_being_stripped() {
+        // The fixture is sRGB red stored in Display P3, roughly (234, 51, 35).
+        // Stripping the profile without converting would leave those values.
+        let output = Sharp::from_path(fixture("display-p3.png")).png().to_vec().unwrap();
+        let pixels = decode_png(&output);
+        assert_close(pixels.at(5, 10), &RED, 3);
+    }
+
+    #[test]
+    fn sixteen_bit_input_is_written_as_eight_bit_like_sharp() {
+        let output = Sharp::from_path(fixture("rgb16.png")).png().to_vec().unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(output)).read_info().unwrap();
+        let mut data = vec![0; reader.output_buffer_size().unwrap()];
+        assert_eq!(reader.next_frame(&mut data).unwrap().bit_depth, png::BitDepth::Eight);
+    }
+
+    #[test]
+    fn greyscale_input_can_be_written_as_every_format() {
+        for format in [Format::Jpeg, Format::Png, Format::Webp, Format::Avif] {
+            let output = Sharp::from_path(fixture("grey.png")).resize_width(16).format(format).to_vec();
+            assert!(output.is_ok(), "{format:?}: {output:?}");
+        }
+    }
+
+    #[test]
+    fn alpha_is_flattened_for_jpeg() {
+        let image = rgba_png(8, 8, |_, _| [255, 0, 0, 128]);
+        let output = Sharp::from_bytes(image).jpeg().to_vec().unwrap();
+        let metadata = Sharp::from_bytes(output).metadata().unwrap();
+        assert_eq!((metadata.channels, metadata.has_alpha), (3, false));
+    }
+}
+
+mod input {
+    use super::*;
+
+    #[test]
+    fn metadata_describes_the_input() {
+        let metadata = Sharp::from_path(fixture("orientation-6.jpg")).metadata().unwrap();
+        assert_eq!(metadata.format, "jpeg");
+        assert_eq!((metadata.width, metadata.height), (40, 20));
+        assert_eq!(metadata.channels, 3);
+        assert!(!metadata.has_alpha);
+        assert_eq!(metadata.orientation, Some(6));
+        assert_eq!(metadata.pages, 1);
+    }
+
+    #[test]
+    fn metadata_detects_alpha_and_pages() {
+        let alpha = Sharp::from_bytes(rgba_png(4, 4, |_, _| [0; 4])).metadata().unwrap();
+        assert_eq!((alpha.format.as_str(), alpha.channels, alpha.has_alpha), ("png", 4, true));
+
+        let animated = Sharp::from_path(fixture("animated.gif")).metadata().unwrap();
+        assert_eq!((animated.format.as_str(), animated.pages), ("gif", 2));
+    }
+
+    #[test]
+    fn reads_tiff_and_svg() {
+        let tiff = Sharp::from_path(fixture("rgb.tiff"));
+        assert_eq!(tiff.metadata().unwrap().format, "tiff");
+        assert_eq!(dimensions(tiff), (40, 20));
+
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="10"><rect width="30" height="10" fill="red"/></svg>"#;
+        let svg = Sharp::from_bytes(svg.as_slice());
+        assert_eq!(svg.metadata().unwrap().format, "svg");
+        let pixels = decode_png(&svg.png().to_vec().unwrap());
+        assert_eq!((pixels.width, pixels.height), (30, 10));
+        assert_close(&pixels.at(15, 5)[..3], &RED, 0);
+    }
+
+    #[test]
+    fn metadata_ignores_the_pipeline() {
+        let metadata = Sharp::from_bytes(solid_png(10, 10)).resize_width(5).metadata().unwrap();
+        assert_eq!(metadata.width, 10);
+    }
+
+    #[test]
+    fn paths_and_bytes_produce_identical_output() {
+        let path = fixture("orientation-6.jpg");
+        let from_path = Sharp::from_path(&path).png().to_vec().unwrap();
+        let from_bytes = Sharp::from_bytes(std::fs::read(&path).unwrap()).png().to_vec().unwrap();
+        assert_eq!(from_path, from_bytes);
+    }
+
+    #[test]
+    fn square_brackets_in_a_path_are_not_load_options() {
+        let path = temp_path("photo[page=9].png");
+        std::fs::write(&path, solid_png(8, 8)).unwrap();
+        assert_eq!(Sharp::from_path(&path).metadata().unwrap().width, 8);
+    }
+
+    #[test]
+    fn a_rewritten_file_is_not_served_from_a_cache() {
+        let path = temp_path("changing.png");
+        std::fs::write(&path, solid_png(8, 8)).unwrap();
+        assert_eq!(dimensions(Sharp::from_path(&path)), (8, 8));
+        std::fs::write(&path, solid_png(9, 9)).unwrap();
+        assert_eq!(dimensions(Sharp::from_path(&path)), (9, 9));
+    }
+
+    #[test]
+    fn a_missing_file_names_the_file() {
+        let error = Sharp::from_path("/no/such/file.png").to_vec().unwrap_err();
+        assert!(matches!(&error, SharpError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound), "{error:?}");
+        assert!(error.to_string().contains("file.png"), "{error}");
+    }
+
+    #[test]
+    fn a_path_containing_nul_is_rejected() {
+        let result = Sharp::from_path("a\0b.png").to_vec();
+        assert!(matches!(result, Err(SharpError::InvalidArgument(_))), "{result:?}");
+    }
+
+    #[test]
+    fn non_image_bytes_are_an_error_not_a_crash() {
+        let error = Sharp::from_bytes(b"this is not an image".to_vec()).png().to_vec().unwrap_err();
+        assert!(matches!(error, SharpError::Vips { operation: "load", .. }), "{error:?}");
+        assert!(!error.to_string().is_empty());
+    }
+
+    #[test]
+    fn empty_bytes_are_rejected() {
+        assert!(invalid_argument(Sharp::from_bytes(Vec::new()).png().to_vec()).contains("empty"));
+    }
+
+    #[test]
+    fn accepts_borrowed_bytes() {
+        let bytes = solid_png(8, 8);
+        assert_eq!(Sharp::from_bytes(bytes.as_slice()).metadata().unwrap().width, 8);
+    }
+
+    #[test]
+    fn a_pipeline_can_be_cloned_for_several_outputs() {
+        let base = Sharp::from_bytes(solid_png(100, 100));
+        assert_eq!(dimensions(base.clone().resize_width(10)), (10, 10));
+        assert_eq!(dimensions(base.resize_width(20)), (20, 20));
+    }
+
+    #[test]
+    fn debug_output_does_not_dump_the_input_bytes() {
+        let debug = format!("{:?}", Sharp::from_bytes(vec![7; 1000]));
+        assert!(debug.contains("Bytes(1000 bytes)"), "{debug}");
+    }
+}
+
+#[cfg(feature = "tokio")]
+mod asynchronous {
+    use super::*;
+
+    #[tokio::test]
+    async fn to_vec_async_matches_to_vec() {
+        let bytes = solid_png(32, 32);
+        let expected = Sharp::from_bytes(bytes.clone()).resize_width(8).png().to_vec().unwrap();
+        let actual = Sharp::from_bytes(bytes).resize_width(8).png().to_vec_async().await.unwrap();
+        assert_eq!(expected, actual);
+    }
+
+    #[tokio::test]
+    async fn to_file_async_and_metadata_async() {
+        let path = temp_path("async.webp");
+        Sharp::from_bytes(solid_png(32, 32)).to_file_async(&path).await.unwrap();
+        let metadata = Sharp::from_path(&path).metadata_async().await.unwrap();
+        assert_eq!((metadata.format.as_str(), metadata.width), ("webp", 32));
+    }
+
+    #[tokio::test]
+    async fn async_errors_are_returned_not_panics() {
+        let result = Sharp::from_bytes(b"nope".to_vec()).png().to_vec_async().await;
+        assert!(matches!(result, Err(SharpError::Vips { .. })), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn pipelines_run_concurrently() {
+        let tasks: Vec<_> = (1..=32u32)
+            .map(|width| {
+                let image = Sharp::from_bytes(solid_png(64, 64)).resize_width(width).png();
+                tokio::spawn(async move { (width, image.to_vec_async().await.unwrap()) })
+            })
+            .collect();
+        for task in tasks {
+            let (width, output) = task.await.unwrap();
+            assert_eq!(decode_png(&output).width, width);
+        }
+    }
+
+    fn assert_send<T: Send + 'static>(_: &T) {}
+
+    #[test]
+    fn pipelines_and_futures_can_cross_threads() {
+        let sharp = Sharp::from_bytes(vec![0]);
+        assert_send(&sharp);
+        assert_send(&sharp.to_vec_async());
+    }
+}

@@ -3,14 +3,35 @@
 High-performance image processing for Rust, powered by [libvips](https://www.libvips.org/).
 
 ```rust
-use sharp_rs::Sharp;
+use sharp_rs::{Fit, Sharp};
 
 let bytes = Sharp::from_path("input.jpg")
-    .resize(0.5)
-    .jpeg(80)
+    .auto_orient()
+    .resize(800, 600)
+    .fit(Fit::Cover)
+    .webp()
+    .quality(80)
     .to_vec_async()
     .await?;
 ```
+
+## Features
+
+| | |
+| :--- | :--- |
+| Input | `from_path`, `from_bytes`: JPEG, PNG, WebP, AVIF, GIF, TIFF, SVG |
+| Output | `jpeg`, `png`, `webp`, `avif`, `format`, with `quality` |
+| Resize | `resize`, `resize_width`, `resize_height`, `fit`, `background`, `without_enlargement` |
+| Transform | `extract`, `rotate`, `flip`, `flop`, `auto_orient` |
+| Run | `to_vec`, `to_file`, `metadata`, and `*_async` versions on Tokio |
+
+Output keeps sharp's defaults: 8-bit sRGB with metadata stripped, and the same encoder settings.
+
+### Differences from sharp
+
+- **Operations run in the order you call them**, apart from `auto_orient`, which always runs first. In sharp, `flip` and `flop` always happen before rotation, so `.rotate(90).flip()` gives a different image. Call `.flip().rotate(Angle::D90)` for sharp's result.
+- `rotate` takes 90, 180 or 270 degrees.
+- Without an output format, `to_vec` keeps the input format only for JPEG, PNG, WebP and AVIF, and returns an error for the others.
 
 ## Installation
 
@@ -24,7 +45,7 @@ sharp-rs = { git = "https://github.com/alenpaulvarghese/sharp-rs" }
 `cargo build` doesn't need libvips installed. It looks for libvips in this order:
 
 1. **`LIBVIPS_DIR`**: a directory holding the shared library (or its parent, with a `lib/` folder).
-2. **`pkg-config`**: a system install of libvips 8.10 or newer.
+2. **`pkg-config`**: a system install of libvips 8.15 or newer. Format support depends on how it was built; on Debian and Ubuntu, AVIF also needs `libheif-plugin-aomenc` and `libheif-plugin-dav1d`.
 3. **The `bundled` feature** (on by default): downloads a checksum-pinned prebuilt libvips 8.18.7, the same binaries Node's `sharp` uses. To forbid downloads, use `default-features = false`.
 
 | Prebuilt targets | |

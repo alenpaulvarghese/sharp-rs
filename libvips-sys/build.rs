@@ -23,7 +23,7 @@ fn main() {
         return;
     }
 
-    if let Ok(library) = pkg_config::Config::new().atleast_version("8.10").probe("vips") {
+    if let Ok(library) = pkg_config::Config::new().atleast_version("8.15").probe("vips") {
         if let Some(dir) = library.link_paths.first() {
             println!("cargo:libdir={}", dir.display());
         }
@@ -41,7 +41,7 @@ fn link_fallback() {
 #[cfg(not(feature = "bundled"))]
 fn link_fallback() {
     panic!(
-        "libvips not found: pkg-config has no `vips` >= 8.10 and the `bundled` feature is off.\n\
+        "libvips not found: pkg-config has no `vips` >= 8.15 and the `bundled` feature is off.\n\
          Install libvips, set LIBVIPS_DIR to the directory holding it, or enable `bundled`."
     );
 }
