@@ -23,6 +23,7 @@ let bytes = Sharp::from_path("input.jpg")
 | Output | `jpeg`, `png`, `webp`, `avif`, `format`, with `quality` |
 | Resize | `resize`, `resize_width`, `resize_height`, `fit`, `background`, `without_enlargement` |
 | Transform | `extract`, `rotate`, `flip`, `flop`, `auto_orient` |
+| Safety | `limit_input_pixels`, `fail_on` |
 | Run | `to_vec`, `to_file`, `metadata`, and `*_async` versions on Tokio |
 
 Output keeps sharp's defaults: 8-bit sRGB with metadata stripped, and the same encoder settings.
@@ -30,8 +31,30 @@ Output keeps sharp's defaults: 8-bit sRGB with metadata stripped, and the same e
 ### Differences from sharp
 
 - **Operations run in the order you call them**, apart from `auto_orient`, which always runs first. In sharp, `flip` and `flop` always happen before rotation, so `.rotate(90).flip()` gives a different image. Call `.flip().rotate(Angle::D90)` for sharp's result.
+- **Rotating before a resize still decodes at reduced size.** sharp decodes at full size in that case, so pixels can differ very slightly (the dimensions are the same) in exchange for far less memory.
 - `rotate` takes 90, 180 or 270 degrees.
 - Without an output format, `to_vec` keeps the input format only for JPEG, PNG, WebP and AVIF, and returns an error for the others.
+
+## Memory
+
+Peak memory while making a 800px JPEG from a 24-megapixel image, measured on an Apple M-series Mac (median of 5 runs). Node's figures include about 60 MB for the runtime.
+
+| Input | sharp-rs | Node sharp |
+| :--- | ---: | ---: |
+| JPEG | 35 MB | 84 MB |
+| WebP | 31 MB | 79 MB |
+| PNG | 66 MB | 121 MB |
+| 64 JPEGs at once | 122 MB | 195 MB |
+
+Most of this comes from decoding at a reduced size, which works for JPEG, WebP and SVG when the resize comes before any `extract`, and from reading pixels top to bottom instead of holding the whole image. Operations that need random access (`rotate`, `flip`, `auto_orient`) hold the image in memory, so put them after a `resize` where you can.
+
+Three settings control memory further:
+
+- **`set_max_pipelines(n)`** limits how many images are processed at once, and others wait their turn. The default is 4. This is the main lever: at 64 concurrent requests, 1 uses 37 MB, 4 uses 122 MB and 16 uses 364 MB, while throughput stops improving at around 8.
+- **`set_concurrency(n)`** sets libvips' threads per pipeline. The default is the number of cores, or 1 on Linux with glibc, which fragments memory with more threads. Large upscales and CMYK conversion run two to three times faster with 4 threads.
+- **`limit_input_pixels(n)`** rejects oversized images from their header, before decoding. The default is 16383 x 16383, the same as sharp.
+
+On Linux with glibc, sharp-rs also returns freed memory to the system after each pipeline. In a mixed server load this held about 150 MB instead of about 1 GB, with no measurable slowdown.
 
 ## Installation
 

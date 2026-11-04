@@ -5,6 +5,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The same default as Node's `sharp`, which is 16383 x 16383.
+const DEFAULT_LIMIT_INPUT_PIXELS: u64 = 268_402_689;
+
 /// How an image is fitted to the dimensions given to [`Sharp::resize`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fit {
@@ -19,6 +22,32 @@ pub enum Fit {
     Inside,
     /// Keep the aspect ratio and make the image as small as possible while covering both dimensions.
     Outside,
+}
+
+/// How much damage in an input image is tolerated before giving up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FailOn {
+    /// Decode as much as possible. Missing areas are filled in rather than reported.
+    None,
+    /// Fail if the file is cut short.
+    Truncated,
+    /// Fail on decoding errors, including truncation.
+    Error,
+    /// Fail on anything suspicious, including recoverable problems. This is the
+    /// default, matching Node's `sharp`.
+    #[default]
+    Warning,
+}
+
+impl FailOn {
+    pub(crate) fn to_vips(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Truncated => "truncated",
+            Self::Error => "error",
+            Self::Warning => "warning",
+        }
+    }
 }
 
 /// A clockwise rotation.
@@ -167,6 +196,8 @@ pub struct Sharp {
     pub(crate) without_enlargement: bool,
     pub(crate) format: Option<Format>,
     pub(crate) quality: Option<u8>,
+    pub(crate) limit_input_pixels: u64,
+    pub(crate) fail_on: FailOn,
 }
 
 impl Sharp {
@@ -180,6 +211,8 @@ impl Sharp {
             without_enlargement: false,
             format: None,
             quality: None,
+            limit_input_pixels: DEFAULT_LIMIT_INPUT_PIXELS,
+            fail_on: FailOn::default(),
         }
     }
 
@@ -308,6 +341,26 @@ impl Sharp {
         self
     }
 
+    /// Rejects inputs with more than this many pixels (width x height), checked
+    /// from the header before any pixels are decoded. This protects against
+    /// small files that decode to huge images.
+    ///
+    /// The default is 268,402,689, or 16383 x 16383. Zero removes the limit.
+    pub fn limit_input_pixels(mut self, pixels: u64) -> Self {
+        self.limit_input_pixels = pixels;
+        self
+    }
+
+    /// Sets how much damage in the input is tolerated. The default is
+    /// [`FailOn::Warning`]; use [`FailOn::None`] to salvage damaged photos.
+    ///
+    /// Pixels are decoded as they're needed, so this error comes from running
+    /// the pipeline and not from [`metadata`](Self::metadata).
+    pub fn fail_on(mut self, fail_on: FailOn) -> Self {
+        self.fail_on = fail_on;
+        self
+    }
+
     /// Reads the input's header without decoding its pixels or running the pipeline.
     pub fn metadata(&self) -> Result<Metadata> {
         pipeline::metadata(&self.input)
@@ -348,7 +401,9 @@ fn format_from_extension(path: &Path) -> Result<Format> {
 /// Async versions of the terminal methods, for use inside a Tokio runtime.
 ///
 /// Image work runs on Tokio's blocking thread pool, so it doesn't stall async
-/// tasks. Dropping the future doesn't stop work that has already started.
+/// tasks. Requests beyond [`set_max_pipelines`](crate::set_max_pipelines) wait
+/// without using a thread. Dropping a waiting future cancels it, but work that
+/// has already started runs to completion.
 #[cfg(feature = "tokio")]
 impl Sharp {
     /// See [`metadata`](Self::metadata).
@@ -373,6 +428,10 @@ impl Sharp {
 async fn run_blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
+    let _permit = crate::limits::ASYNC_PIPELINES
+        .acquire()
+        .await
+        .map_err(|error| SharpError::TaskFailed(error.to_string()))?;
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|error| SharpError::TaskFailed(error.to_string()))?

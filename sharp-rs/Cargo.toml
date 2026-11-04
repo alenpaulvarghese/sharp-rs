@@ -7,7 +7,7 @@ license = "Apache-2.0"
 
 [dependencies]
 libvips-sys = { path = "../libvips-sys", default-features = false }
-tokio = { version = "1.35", features = ["rt"], optional = true }
+tokio = { version = "1.35", features = ["rt", "sync"], optional = true }
 
 [dev-dependencies]
 png = "0.18"

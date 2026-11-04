@@ -61,6 +61,10 @@ extern "C" {
     pub fn vips_init(argv0: *const ::std::os::raw::c_char) -> ::std::os::raw::c_int;
     pub fn vips_version(flag: ::std::os::raw::c_int) -> ::std::os::raw::c_int;
     pub fn vips_thread_shutdown();
+    pub fn vips_concurrency_set(concurrency: ::std::os::raw::c_int);
+    pub fn vips_cache_set_max(max: ::std::os::raw::c_int);
+    pub fn vips_cache_set_max_mem(max_mem: usize);
+    pub fn vips_cache_set_max_files(max_files: ::std::os::raw::c_int);
 
     // Errors
     pub fn vips_error_buffer_copy() -> *mut ::std::os::raw::c_char;
@@ -81,6 +85,8 @@ extern "C" {
         option_string: *const ::std::os::raw::c_char,
         ...
     ) -> *mut VipsImage;
+
+    pub fn vips_image_copy_memory(image: *mut VipsImage) -> *mut VipsImage;
 
     // Image Output
     pub fn vips_image_write_to_buffer(

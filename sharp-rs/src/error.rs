@@ -19,6 +19,13 @@ pub enum SharpError {
         /// include another pipeline's text, or be missing its details.
         message: String,
     },
+    /// The input has more pixels than [`Sharp::limit_input_pixels`](crate::Sharp::limit_input_pixels) allows.
+    InputTooLarge {
+        /// The input's width multiplied by its height.
+        pixels: u64,
+        /// The limit it exceeded.
+        limit: u64,
+    },
     /// A file couldn't be read or written.
     Io {
         /// The file involved.
@@ -36,6 +43,9 @@ impl fmt::Display for SharpError {
         match self {
             Self::InvalidArgument(message) => write!(f, "invalid argument: {message}"),
             Self::Vips { operation, message } => write!(f, "{operation} failed: {message}"),
+            Self::InputTooLarge { pixels, limit } => {
+                write!(f, "input has {pixels} pixels, which exceeds the limit of {limit}")
+            }
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             #[cfg(feature = "tokio")]
             Self::TaskFailed(message) => write!(f, "background task failed: {message}"),

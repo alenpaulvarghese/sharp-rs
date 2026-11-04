@@ -13,12 +13,42 @@ const END: *const c_char = null();
 
 fn init() -> Result<()> {
     static INIT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
-    INIT.get_or_init(|| match unsafe { vips_init(c"sharp-rs".as_ptr()) } {
-        0 => Ok(()),
-        _ => Err(take_error()),
+    INIT.get_or_init(|| unsafe {
+        if vips_init(c"sharp-rs".as_ptr()) != 0 {
+            return Err(take_error());
+        }
+        // Every pipeline opens a new source, so nothing in the operation cache
+        // could ever be reused: it would only hold on to memory and open files.
+        vips_cache_set_max(0);
+        vips_cache_set_max_mem(0);
+        vips_cache_set_max_files(0);
+
+        // glibc's allocator fragments badly with many threads. In a mixed server
+        // load, one thread held a third of the memory for the same throughput.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if std::env::var_os("VIPS_CONCURRENCY").is_none() {
+            vips_concurrency_set(1);
+        }
+        Ok(())
     })
     .clone()
     .map_err(|message| SharpError::Vips { operation: "init", message })
+}
+
+/// Sets how many threads libvips uses for each pipeline. Values below 1 are treated as 1.
+///
+/// The default is 1 on Linux with glibc, where more threads fragment memory, and
+/// otherwise the number of CPU cores. The `VIPS_CONCURRENCY` environment variable
+/// changes the default.
+///
+/// Most pipelines spend their time in the decoder and encoder, which this doesn't
+/// speed up. Large upscales and CMYK conversion do benefit, running two to three
+/// times faster with 4 threads, at the cost of more memory.
+pub fn set_concurrency(threads: usize) -> Result<()> {
+    init()?;
+    let threads = c_int::try_from(threads.max(1)).unwrap_or(c_int::MAX);
+    unsafe { vips_concurrency_set(threads) };
+    Ok(())
 }
 
 /// Runs `work` with libvips ready on this thread, then frees its per-thread state.
@@ -33,6 +63,19 @@ pub(crate) fn with_vips<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
     init()?;
     let _shutdown = ThreadShutdown;
     work()
+}
+
+/// Returns memory freed by a finished pipeline to the operating system. glibc
+/// otherwise keeps it, leaving a long-running process several times larger than
+/// it needs to be. Other allocators give it back without being asked.
+pub(crate) fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> c_int;
+        }
+        unsafe { malloc_trim(0) };
+    }
 }
 
 /// Takes libvips' error text. The buffer is shared by the whole process, so a
@@ -147,10 +190,21 @@ fn operation(
 }
 
 impl Image {
-    pub(crate) fn from_source(source: &Source) -> Result<Self> {
-        let ptr = unsafe { vips_image_new_from_source(source.ptr, c"".as_ptr(), END) };
+    /// Reads an image's header. Pixels aren't decoded until something needs them.
+    /// `options` is a libvips option string such as `access=sequential,shrink=4`.
+    pub(crate) fn load(source: &Source, options: &CStr) -> Result<Self> {
+        let ptr = unsafe { vips_image_new_from_source(source.ptr, options.as_ptr(), END) };
         if ptr.is_null() {
             return Err(vips_error("load"));
+        }
+        Ok(Self { ptr })
+    }
+
+    /// Decodes the whole image into memory, which allows random access to it.
+    pub(crate) fn copy_memory(&self) -> Result<Self> {
+        let ptr = unsafe { vips_image_copy_memory(self.ptr) };
+        if ptr.is_null() {
+            return Err(vips_error("decode"));
         }
         Ok(Self { ptr })
     }

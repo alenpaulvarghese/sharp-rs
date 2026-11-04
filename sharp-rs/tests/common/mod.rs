@@ -1,3 +1,6 @@
+#![allow(dead_code)]
+
+
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -57,6 +60,37 @@ fn encode_png(width: u32, height: u32, color: png::ColorType, data: &[u8]) -> Ve
     writer.write_image_data(data).unwrap();
     writer.finish().unwrap();
     out
+}
+
+/// A valid-looking PNG claiming to be `width` x `height`, but with no real pixel
+/// data: it's tiny, yet would need gigabytes if it were ever decoded.
+pub fn png_bomb(width: u32, height: u32) -> Vec<u8> {
+    fn chunk(name: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut body = name.to_vec();
+        body.extend(data);
+        let mut crc = u32::MAX;
+        for byte in &body {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            }
+        }
+        let mut out = (data.len() as u32).to_be_bytes().to_vec();
+        out.extend(body);
+        out.extend((!crc).to_be_bytes());
+        out
+    }
+
+    let mut header = width.to_be_bytes().to_vec();
+    header.extend(height.to_be_bytes());
+    header.extend([8, 2, 0, 0, 0]);
+
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend(chunk(b"IHDR", &header));
+    // An empty zlib stream.
+    png.extend(chunk(b"IDAT", &[0x78, 0x01, 0x01, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01]));
+    png.extend(chunk(b"IEND", &[]));
+    png
 }
 
 /// A solid mid-grey image, for tests that only care about dimensions.

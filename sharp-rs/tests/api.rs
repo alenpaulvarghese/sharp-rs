@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use sharp_rs::{Angle, Color, Fit, Format, Sharp, SharpError};
+use sharp_rs::{Angle, Color, FailOn, Fit, Format, Sharp, SharpError};
 
 const RED: [u8; 3] = [255, 0, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
@@ -529,6 +529,137 @@ mod input {
     fn debug_output_does_not_dump_the_input_bytes() {
         let debug = format!("{:?}", Sharp::from_bytes(vec![7; 1000]));
         assert!(debug.contains("Bytes(1000 bytes)"), "{debug}");
+    }
+}
+
+mod damaged_input {
+    use super::*;
+
+    fn truncated_jpeg() -> Vec<u8> {
+        let noise = rgb_png(256, 256, |x, y| [(x * 37) as u8, (y * 91) as u8, (x * y) as u8]);
+        let mut jpeg = Sharp::from_bytes(noise).jpeg().to_vec().unwrap();
+        jpeg.truncate(jpeg.len() / 2);
+        jpeg
+    }
+
+    #[test]
+    fn a_truncated_image_is_an_error_by_default() {
+        let result = Sharp::from_bytes(truncated_jpeg()).png().to_vec();
+        assert!(matches!(result, Err(SharpError::Vips { .. })), "{result:?}");
+    }
+
+    #[test]
+    fn fail_on_none_salvages_a_truncated_image() {
+        let output = Sharp::from_bytes(truncated_jpeg()).fail_on(FailOn::None).png().to_vec().unwrap();
+        assert_eq!(decode_png(&output).width, 256);
+    }
+
+    #[test]
+    fn every_fail_on_level_accepts_an_intact_image() {
+        for level in [FailOn::None, FailOn::Truncated, FailOn::Error, FailOn::Warning] {
+            assert!(Sharp::from_bytes(solid_png(8, 8)).fail_on(level).png().to_vec().is_ok(), "{level:?}");
+        }
+    }
+
+    #[test]
+    fn shrink_on_load_keeps_the_fail_on_level() {
+        let result = Sharp::from_bytes(truncated_jpeg()).resize_width(16).png().to_vec();
+        assert!(matches!(result, Err(SharpError::Vips { .. })), "{result:?}");
+        let output = Sharp::from_bytes(truncated_jpeg()).fail_on(FailOn::None).resize_width(16).png().to_vec();
+        assert!(output.is_ok(), "{output:?}");
+    }
+
+    #[test]
+    fn metadata_still_reads_a_damaged_file_header() {
+        assert_eq!(Sharp::from_bytes(truncated_jpeg()).metadata().unwrap().width, 256);
+    }
+}
+
+mod memory {
+    use super::*;
+
+    #[test]
+    fn rejects_inputs_over_the_pixel_limit() {
+        let result = Sharp::from_bytes(solid_png(8, 8)).limit_input_pixels(63).png().to_vec();
+        assert!(matches!(result, Err(SharpError::InputTooLarge { pixels: 64, limit: 63 })), "{result:?}");
+    }
+
+    #[test]
+    fn accepts_inputs_exactly_at_the_pixel_limit() {
+        assert!(Sharp::from_bytes(solid_png(8, 8)).limit_input_pixels(64).png().to_vec().is_ok());
+    }
+
+    #[test]
+    fn zero_removes_the_pixel_limit() {
+        let result = Sharp::from_bytes(png_bomb(20_000, 20_000)).limit_input_pixels(0).png().to_vec();
+        // Past the limit check, this fails because the file really has no pixels.
+        assert!(matches!(result, Err(SharpError::Vips { .. })), "{result:?}");
+    }
+
+    #[test]
+    fn a_decompression_bomb_is_rejected_from_its_header_by_default() {
+        let bomb = png_bomb(20_000, 20_000);
+        assert_eq!(Sharp::from_bytes(bomb.clone()).metadata().unwrap().width, 20_000);
+        let result = Sharp::from_bytes(bomb).png().to_vec();
+        assert!(matches!(result, Err(SharpError::InputTooLarge { pixels: 400_000_000, .. })), "{result:?}");
+    }
+
+    #[test]
+    fn the_default_limit_matches_sharp() {
+        let at_limit = Sharp::from_bytes(png_bomb(16_383, 16_383)).png().to_vec();
+        assert!(!matches!(at_limit, Err(SharpError::InputTooLarge { .. })), "{at_limit:?}");
+        let over = Sharp::from_bytes(png_bomb(16_383, 16_384)).png().to_vec();
+        assert!(matches!(over, Err(SharpError::InputTooLarge { .. })), "{over:?}");
+    }
+
+    /// Sequential decoding fails on out-of-order reads, so these orderings are
+    /// the ones that would break if random access weren't arranged in time.
+    #[test]
+    fn operations_needing_random_access_work_after_sequential_decoding() {
+        let jpeg = || Sharp::from_bytes(rgb_png(64, 64, |x, y| [x as u8, y as u8, 0])).jpeg().to_vec().unwrap();
+        let source = || Sharp::from_bytes(jpeg());
+        assert_eq!(dimensions(source().rotate(Angle::D90).flip()), (64, 64));
+        assert_eq!(dimensions(source().flip().resize_width(8)), (8, 8));
+        assert_eq!(dimensions(source().resize_width(16).rotate(Angle::D270).flop()), (16, 16));
+        assert_eq!(dimensions(source().extract(32, 32, 32, 32).rotate(Angle::D180)), (32, 32));
+        assert_eq!(dimensions(source().extract(0, 40, 32, 24).resize_width(8).flip()), (8, 6));
+        assert_eq!(dimensions(source().flop().extract(0, 40, 32, 24)), (32, 24));
+    }
+
+    #[test]
+    fn shrink_on_load_accounts_for_rotation_from_exif() {
+        // 40x20 stored and 20x40 once upright. Node's sharp gives (2, 5) here too:
+        // the JPEG decoder rounds up, which matters at this extreme a shrink.
+        let image = Sharp::from_path(fixture("orientation-6.jpg")).auto_orient().resize_width(2);
+        assert_eq!(dimensions(image), (2, 5));
+    }
+
+    #[test]
+    fn shrink_on_load_keeps_exact_output_dimensions() {
+        let jpeg = Sharp::from_bytes(solid_png(1000, 700)).jpeg().to_vec().unwrap();
+        let webp = Sharp::from_bytes(solid_png(1000, 700)).webp().to_vec().unwrap();
+        for source in [jpeg, webp] {
+            let image = || Sharp::from_bytes(source.clone());
+            assert_eq!(dimensions(image().resize_width(100)), (100, 70));
+            assert_eq!(dimensions(image().resize_width(333)), (333, 233));
+            assert_eq!(dimensions(image().resize(50, 50)), (50, 50));
+            assert_eq!(dimensions(image().resize(50, 50).fit(Fit::Fill)), (50, 50));
+            assert_eq!(dimensions(image().resize(50, 50).fit(Fit::Contain)), (50, 50));
+        }
+    }
+
+    #[test]
+    fn svg_renders_crisply_at_the_requested_size() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"#;
+        let output = Sharp::from_bytes(svg.as_slice()).resize_width(200).png().to_vec().unwrap();
+        assert_eq!(decode_png(&output).width, 200);
+    }
+
+    #[test]
+    fn svg_cannot_be_scaled_without_bound() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+        let result = Sharp::from_bytes(svg.as_slice()).resize_width(100_000).png().to_vec();
+        assert!(matches!(result, Err(SharpError::InvalidArgument(_))), "{result:?}");
     }
 }
 

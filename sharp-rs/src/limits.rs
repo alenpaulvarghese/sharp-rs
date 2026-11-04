@@ -1,0 +1,148 @@
+//! Process-wide limits on how much work runs at once.
+
+use std::sync::{Condvar, LazyLock, Mutex};
+
+/// sharp gets the same default from the size of Node's worker pool.
+const DEFAULT_MAX_PIPELINES: usize = 4;
+
+struct Gate {
+    state: Mutex<GateState>,
+    freed: Condvar,
+}
+
+struct GateState {
+    active: usize,
+    limit: usize,
+}
+
+impl Gate {
+    fn new(limit: usize) -> Self {
+        Self { state: Mutex::new(GateState { active: 0, limit }), freed: Condvar::new() }
+    }
+
+    fn acquire(&self) -> Permit<'_> {
+        let mut state = self.state.lock().unwrap();
+        while state.active >= state.limit {
+            state = self.freed.wait(state).unwrap();
+        }
+        state.active += 1;
+        Permit { gate: self }
+    }
+
+    /// Returns the previous limit.
+    fn set_limit(&self, limit: usize) -> usize {
+        let mut state = self.state.lock().unwrap();
+        let previous = std::mem::replace(&mut state.limit, limit);
+        self.freed.notify_all();
+        previous
+    }
+}
+
+pub(crate) struct Permit<'a> {
+    gate: &'a Gate,
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        self.gate.state.lock().unwrap().active -= 1;
+        self.gate.freed.notify_one();
+    }
+}
+
+fn default_max_pipelines() -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+    cores.min(DEFAULT_MAX_PIPELINES)
+}
+
+static PIPELINES: LazyLock<Gate> = LazyLock::new(|| Gate::new(default_max_pipelines()));
+
+/// Waits for a turn to run a pipeline. This is what actually enforces the limit.
+pub(crate) fn acquire_pipeline() -> Permit<'static> {
+    PIPELINES.acquire()
+}
+
+/// Async pipelines wait here first, so a burst of requests queues without
+/// occupying Tokio's blocking threads, which the application needs for other work.
+#[cfg(feature = "tokio")]
+pub(crate) static ASYNC_PIPELINES: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(default_max_pipelines()));
+
+/// Sets how many pipelines may run at once across the process. Others wait
+/// their turn. The default is 4, or the number of CPU cores if that's lower.
+///
+/// Peak memory grows with this limit, because each running pipeline holds its
+/// own decode and encode buffers. Values below 1 are treated as 1.
+pub fn set_max_pipelines(limit: usize) {
+    let limit = limit.max(1);
+    let previous = PIPELINES.set_limit(limit);
+
+    #[cfg(feature = "tokio")]
+    if limit > previous {
+        ASYNC_PIPELINES.add_permits(limit - previous);
+    } else {
+        // Best effort, as permits in use can't be taken back. The gate above still applies.
+        ASYNC_PIPELINES.forget_permits(previous - limit);
+    }
+    #[cfg(not(feature = "tokio"))]
+    let _ = previous;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    fn peak_active(gate: Arc<Gate>, threads: usize) -> usize {
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let (gate, active, peak) = (gate.clone(), active.clone(), peak.clone());
+                std::thread::spawn(move || {
+                    let _permit = gate.acquire();
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        peak.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn never_exceeds_the_limit_and_finishes_every_waiter() {
+        assert!(peak_active(Arc::new(Gate::new(3)), 32) <= 3);
+    }
+
+    #[test]
+    fn uses_the_whole_limit_under_load() {
+        assert_eq!(peak_active(Arc::new(Gate::new(3)), 32), 3);
+    }
+
+    #[test]
+    fn raising_the_limit_wakes_waiters() {
+        let gate = Arc::new(Gate::new(1));
+        let held = gate.acquire();
+        let waiter = {
+            let gate = gate.clone();
+            std::thread::spawn(move || drop(gate.acquire()))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        assert!(!waiter.is_finished());
+        gate.set_limit(2);
+        waiter.join().unwrap();
+        drop(held);
+    }
+
+    #[test]
+    fn set_limit_returns_the_previous_limit() {
+        let gate = Gate::new(2);
+        assert_eq!(gate.set_limit(5), 2);
+        assert_eq!(gate.set_limit(1), 5);
+    }
+}

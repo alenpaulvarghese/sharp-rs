@@ -2,37 +2,83 @@
 //! sizing rules follow Node's `sharp`.
 
 use crate::error::{Result, SharpError};
-use crate::sharp::{Color, Fit, Format, Input, Op, Resize, Sharp};
-use crate::vips::{with_vips, Image, Source};
+use crate::limits::acquire_pipeline;
+use crate::sharp::{Angle, Color, Fit, Format, Input, Op, Resize, Sharp};
+use crate::vips::{release_freed_memory, with_vips, Image, Source};
 use crate::Metadata;
 use std::ffi::CString;
+
+/// Sequential access decodes pixels top to bottom as they're needed, rather than
+/// holding the whole image in memory. Operations that can't work this way call
+/// `prepare_random_access`.
+fn load_options(sharp: &Sharp) -> String {
+    format!("access=sequential,fail_on={}", sharp.fail_on.to_vips())
+}
+
+/// The largest image libvips' SVG loader is asked to rasterize when scaling up.
+const MAX_SVG_DIMENSION: f64 = 32767.0;
+
+/// The image being worked on, and whether it can only be read from top to bottom.
+struct Stream {
+    image: Image,
+    sequential: bool,
+}
+
+impl Stream {
+    /// Decodes into memory if needed. Resizing first means there's less to hold.
+    fn prepare_random_access(&mut self) -> Result<()> {
+        if self.sequential {
+            self.image = self.image.copy_memory()?;
+            self.sequential = false;
+        }
+        Ok(())
+    }
+}
 
 /// Runs the pipeline. `preferred` is the format to use if the builder didn't
 /// set one; with neither, the image is re-encoded in its input format.
 pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
     validate(sharp)?;
-    with_vips(|| {
+    let _permit = acquire_pipeline();
+    let output = with_vips(|| {
         let source = open(&sharp.input)?;
-        let input = Image::from_source(&source)?;
+        let base_options = load_options(sharp);
+        let input = Image::load(&source, &CString::new(base_options.as_str()).expect("no NUL bytes"))?;
+        check_pixel_limit(&input, sharp.limit_input_pixels)?;
         let format = match sharp.format.or(preferred) {
             Some(format) => format,
             None => input_format(&input)?,
         };
         let save_string = save_string(format, sharp.quality)?;
 
-        let mut image = if sharp.auto_orient { input.auto_orient()? } else { input };
-        image = to_working_colourspace(image)?;
-        for op in &sharp.ops {
-            image = apply(image, op, sharp)?;
+        let orientation = input.orientation().filter(|_| sharp.auto_orient).filter(|o| *o > 1);
+        let input = match shrink_on_load_option(&input, orientation, sharp)? {
+            Some(shrink) => {
+                let options = format!("{base_options},{shrink}");
+                Image::load(&source, &CString::new(options).expect("no NUL bytes"))?
+            }
+            None => input,
+        };
+
+        let mut stream = Stream { image: input, sequential: true };
+        if orientation.is_some() {
+            stream.prepare_random_access()?;
+            stream.image = stream.image.auto_orient()?;
         }
-        image.into_srgb()?.encode(&save_string)
-    })
+        stream.image = to_working_colourspace(stream.image)?;
+        for op in &sharp.ops {
+            stream = apply(stream, op, sharp)?;
+        }
+        stream.image.into_srgb()?.encode(&save_string)
+    });
+    release_freed_memory();
+    output
 }
 
 pub(crate) fn metadata(input: &Input) -> Result<Metadata> {
     with_vips(|| {
         let source = open(input)?;
-        let image = Image::from_source(&source)?;
+        let image = Image::load(&source, c"")?;
         Ok(Metadata {
             format: image.loader().as_deref().map(format_name).unwrap_or_default().to_string(),
             width: image.width() as u32,
@@ -43,6 +89,14 @@ pub(crate) fn metadata(input: &Input) -> Result<Metadata> {
             pages: image.pages() as u32,
         })
     })
+}
+
+fn check_pixel_limit(image: &Image, limit: u64) -> Result<()> {
+    let pixels = image.width() as u64 * image.height() as u64;
+    if limit > 0 && pixels > limit {
+        return Err(SharpError::InputTooLarge { pixels, limit });
+    }
+    Ok(())
 }
 
 fn open(input: &Input) -> Result<Source> {
@@ -113,7 +167,7 @@ fn input_format(image: &Image) -> Result<Format> {
 fn save_string(format: Format, quality: Option<u8>) -> Result<CString> {
     let quality_or = |default: u8| quality.unwrap_or(default);
     let save_string = match format {
-        Format::Jpeg => format!(".jpg[Q={},subsample-mode=on,keep=none]", quality_or(80)),
+        Format::Jpeg => format!(".jpg[Q={},subsample-mode=on,optimize-coding=true,keep=none]", quality_or(80)),
         Format::Webp => format!(".webp[Q={},keep=none]", quality_or(80)),
         Format::Avif => format!(".avif[Q={},subsample-mode=off,keep=none]", quality_or(50)),
         Format::Png if quality.is_some() => {
@@ -140,10 +194,82 @@ fn to_working_colourspace(image: Image) -> Result<Image> {
     Ok(image)
 }
 
-fn apply(image: Image, op: &Op, sharp: &Sharp) -> Result<Image> {
-    match *op {
-        Op::Resize(resize) => apply_resize(image, resize, sharp),
+/// JPEG, WebP and SVG decoders can produce a smaller image directly. That's far
+/// cheaper than decoding at full size and then resizing, so when the first size
+/// change in the pipeline is the resize, returns the option to reload the image with.
+/// The factors follow sharp, and the resize then finishes the job as usual.
+fn shrink_on_load_option(
+    image: &Image,
+    orientation: Option<u8>,
+    sharp: &Sharp,
+) -> Result<Option<String>> {
+    // Orientations 5-8 swap the axes, as do quarter turns.
+    let mut axes_swapped = matches!(orientation, Some(5..=8));
+    let mut first_resize = None;
+    for op in &sharp.ops {
+        match op {
+            Op::Resize(resize) => {
+                first_resize = Some(*resize);
+                break;
+            }
+            Op::Extract { .. } => return Ok(None),
+            Op::Rotate(Angle::D90 | Angle::D270) => axes_swapped = !axes_swapped,
+            Op::Rotate(Angle::D180) | Op::Flip | Op::Flop => {}
+        }
+    }
+    let Some(resize) = first_resize else {
+        return Ok(None);
+    };
+
+    let (width, height) = if axes_swapped {
+        (image.height(), image.width())
+    } else {
+        (image.width(), image.height())
+    };
+    let (hshrink, vshrink) = resolve_shrink(
+        width,
+        height,
+        resize.width.map(|width| width as i32),
+        resize.height.map(|height| height as i32),
+        sharp.fit,
+        sharp.without_enlargement,
+    );
+    let shrink = hshrink.min(vshrink);
+
+    let loader = image.loader().unwrap_or_default();
+    Ok(match format_name(&loader) {
+        "jpeg" => {
+            let factor = if shrink >= 8.0 {
+                8
+            } else if shrink >= 4.0 {
+                4
+            } else if shrink >= 2.0 {
+                2
+            } else {
+                1
+            };
+            // libjpeg has rounding errors when shrinking by exactly the factor.
+            let factor = if factor > 1 && shrink as i32 == factor { factor / 2 } else { factor };
+            (factor > 1).then(|| format!("shrink={factor}"))
+        }
+        "webp" => (shrink > 1.0).then(|| format!("scale={}", 1.0 / shrink)),
+        "svg" => {
+            if (image.width().max(image.height()) as f64) / shrink > MAX_SVG_DIMENSION {
+                return Err(SharpError::InvalidArgument(format!(
+                    "SVG can't be scaled beyond {MAX_SVG_DIMENSION}x{MAX_SVG_DIMENSION} pixels"
+                )));
+            }
+            (shrink != 1.0).then(|| format!("scale={}", 1.0 / shrink))
+        }
+        _ => None,
+    })
+}
+
+fn apply(mut stream: Stream, op: &Op, sharp: &Sharp) -> Result<Stream> {
+    stream.image = match *op {
+        Op::Resize(resize) => apply_resize(stream.image, resize, sharp)?,
         Op::Extract { left, top, width, height } => {
+            let image = &stream.image;
             // Checked here because libvips' error text is unreliable under concurrency.
             if u64::from(left) + u64::from(width) > image.width() as u64
                 || u64::from(top) + u64::from(height) > image.height() as u64
@@ -154,12 +280,19 @@ fn apply(image: Image, op: &Op, sharp: &Sharp) -> Result<Image> {
                     image.height()
                 )));
             }
-            image.extract(left as i32, top as i32, width as i32, height as i32)
+            image.extract(left as i32, top as i32, width as i32, height as i32)?
         }
-        Op::Rotate(angle) => image.rotate(angle.to_vips()),
-        Op::Flip => image.flip_vertical(),
-        Op::Flop => image.flip_horizontal(),
-    }
+        Op::Rotate(angle) => {
+            stream.prepare_random_access()?;
+            stream.image.rotate(angle.to_vips())?
+        }
+        Op::Flip => {
+            stream.prepare_random_access()?;
+            stream.image.flip_vertical()?
+        }
+        Op::Flop => stream.image.flip_horizontal()?,
+    };
+    Ok(stream)
 }
 
 fn apply_resize(image: Image, resize: Resize, sharp: &Sharp) -> Result<Image> {
