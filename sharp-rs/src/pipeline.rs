@@ -4,7 +4,7 @@
 use crate::error::{Result, SharpError};
 use crate::limits::acquire_pipeline;
 use crate::sharp::{Angle, Color, Fit, Format, Input, Op, Resize, Sharp};
-use crate::vips::{release_freed_memory, with_vips, Image, Source};
+use crate::vips::{clear_errors, release_freed_memory, with_vips, Image, Source};
 use crate::Metadata;
 use std::ffi::CString;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -45,7 +45,7 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
         let Opened { source, _svg_lock } = open(sharp)?;
         let base_options = load_options(sharp);
         let input = Image::load(&source, &CString::new(base_options.as_str()).expect("no NUL bytes"))?;
-        check_input_limits(&input, sharp.limit_input_pixels)?;
+        check_input_limits(&input, sharp)?;
         let format = match sharp.format.or(preferred) {
             Some(format) => format,
             None => input_format(&input)?,
@@ -58,7 +58,7 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
                 let options = format!("{base_options},{shrink}");
                 let reloaded = Image::load(&source, &CString::new(options).expect("no NUL bytes"))?;
                 // SVG is rendered at the new scale, which can make it larger.
-                check_input_limits(&reloaded, sharp.limit_input_pixels)?;
+                check_input_limits(&reloaded, sharp)?;
                 reloaded
             }
             None => input,
@@ -73,8 +73,14 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
         for op in &sharp.ops {
             stream = apply(stream, op, sharp)?;
         }
-        stream.image.into_srgb()?.without_orientation()?.encode(&save_string)
+        // A local rather than a temporary, because temporaries in a block's final
+        // expression outlive its locals, and this must be released before the SVG lock.
+        let image = stream.image.into_srgb()?.without_orientation()?;
+        image.encode(&save_string)
     });
+    if output.is_ok() {
+        clear_errors();
+    }
     release_freed_memory();
     output
 }
@@ -95,7 +101,13 @@ pub(crate) fn metadata(sharp: &Sharp) -> Result<Metadata> {
     })
 }
 
-fn check_input_limits(image: &Image, limit: u64) -> Result<()> {
+fn check_input_limits(image: &Image, sharp: &Sharp) -> Result<()> {
+    let (channels, channel_limit) = (image.bands() as u32, sharp.limit_input_channels);
+    if channel_limit > 0 && channels > channel_limit {
+        return Err(SharpError::TooManyChannels { channels, limit: channel_limit });
+    }
+
+    let limit = sharp.limit_input_pixels;
     if limit == 0 {
         return Ok(());
     }

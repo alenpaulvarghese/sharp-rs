@@ -20,7 +20,7 @@
 //!
 //! # Features
 //!
-//! - `bundled` (default): downloads a prebuilt libvips when no system install is found.
+//! - `bundled` (default): uses a pinned prebuilt libvips, downloading it if needed.
 //! - `tokio` (default): adds the `*_async` terminal methods.
 
 #![warn(missing_docs)]

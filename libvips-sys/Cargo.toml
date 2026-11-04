@@ -17,5 +17,5 @@ ureq = { version = "3", optional = true }
 
 [features]
 default = ["bundled"]
-# Download a pinned prebuilt libvips when LIBVIPS_DIR and pkg-config find nothing.
+# Use a pinned prebuilt libvips rather than a system install, downloading it if needed.
 bundled = ["dep:flate2", "dep:sha2", "dep:tar", "dep:ureq"]

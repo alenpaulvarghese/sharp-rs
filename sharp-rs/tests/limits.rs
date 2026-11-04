@@ -21,6 +21,15 @@ fn pipelines_finish_at_any_limit_and_thread_count() {
 
 #[cfg(feature = "tokio")]
 #[tokio::test]
+async fn an_enormous_limit_does_not_break_later_requests() {
+    set_max_pipelines(usize::MAX);
+    set_max_pipelines(4);
+    let image = Sharp::from_bytes(solid_png(64, 64)).resize_width(8).png();
+    image.to_vec_async().await.unwrap();
+}
+
+#[cfg(feature = "tokio")]
+#[tokio::test]
 async fn async_requests_beyond_the_limit_queue_and_all_finish() {
     set_max_pipelines(1);
     let tasks: Vec<_> = (0..16)

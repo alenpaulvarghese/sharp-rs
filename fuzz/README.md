@@ -4,8 +4,8 @@ Needs nightly Rust and `cargo install cargo-fuzz`.
 
 ```sh
 cargo +nightly fuzz run pipeline_ops --sanitizer none -- -max_len=512
-cargo +nightly fuzz run decode_bytes --sanitizer none -- -max_len=262144 seeds
-cargo +nightly fuzz run svg_input --sanitizer none -- -max_len=4096 -dict=svg.dict seeds
+cargo +nightly fuzz run decode_bytes --sanitizer none corpus/decode_bytes seeds -- -max_len=262144
+cargo +nightly fuzz run svg_input --sanitizer none corpus/svg_input seeds -- -max_len=4096 -dict=svg.dict
 fuzz/docker/run.sh pipeline_ops 600 address    # Linux, with AddressSanitizer
 ```
 
@@ -14,6 +14,8 @@ fuzz/docker/run.sh pipeline_ops 600 address    # Linux, with AddressSanitizer
 | `pipeline_ops` | Random call sequences on valid seed images. Checks output against an independent model of its size and format, and that it decodes and is deterministic. Unexpected errors fail. **The most useful target.** |
 | `decode_bytes` | Mutated image files: no crash, hang or runaway memory. |
 | `svg_input` | Mutated and generated SVG, with `allow_svg`. |
+
+List a writable corpus directory first: libFuzzer saves new inputs to the first directory it's given, which must not be `seeds`.
 
 ## What this can't see
 

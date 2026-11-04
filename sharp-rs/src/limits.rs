@@ -1,5 +1,7 @@
 //! Process-wide limits on how much work runs at once.
 
+#[cfg(feature = "tokio")]
+use std::sync::PoisonError;
 use std::sync::{Condvar, LazyLock, Mutex};
 
 /// sharp gets the same default from the size of Node's worker pool.
@@ -80,7 +82,8 @@ pub(crate) struct AsyncPermit {
 #[cfg(feature = "tokio")]
 impl Drop for AsyncPermit {
     fn drop(&mut self) {
-        let mut debt = self.gate.debt.lock().unwrap();
+        // A panic elsewhere mustn't turn every later release into another one.
+        let mut debt = self.gate.debt.lock().unwrap_or_else(PoisonError::into_inner);
         let permit = self.permit.take().expect("taken only here");
         if *debt > 0 {
             *debt -= 1;
@@ -127,7 +130,8 @@ pub fn set_max_pipelines(limit: usize) {
     #[cfg(feature = "tokio")]
     {
         // Held across both updates so that concurrent calls stay consistent.
-        let mut debt = ASYNC_PIPELINES.debt.lock().unwrap();
+        let limit = limit.min(tokio::sync::Semaphore::MAX_PERMITS);
+        let mut debt = ASYNC_PIPELINES.debt.lock().unwrap_or_else(PoisonError::into_inner);
         let previous = PIPELINES.set_limit(limit);
         ASYNC_PIPELINES.resize(&mut debt, previous, limit);
     }

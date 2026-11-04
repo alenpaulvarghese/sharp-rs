@@ -22,17 +22,18 @@ exec docker run --rm --platform linux/arm64 --cpus "${FUZZ_CPUS:-2}" \
   sharp-rs-fuzz sh -c '
     set -eu
     cd /src/fuzz
-    cargo +nightly fuzz build --locked --sanitizer "$FUZZ_SANITIZER" "$FUZZ_TARGET"
+    cargo +nightly fuzz build --sanitizer "$FUZZ_SANITIZER" "$FUZZ_TARGET"
     bin=$(ls -d /scratch/target/*/release/"$FUZZ_TARGET")
     out=/scratch/$FUZZ_TARGET-$FUZZ_SANITIZER
     mkdir -p "$out/corpus" "$out/artifacts"
+    # libFuzzer saves new inputs to the first directory, which must be the writable one.
     case "$FUZZ_TARGET" in
-      pipeline_ops) args="-max_len=512" ;;
-      decode_bytes) args="-max_len=262144 /src/fuzz/seeds" ;;
-      svg_input)    args="-max_len=4096 -dict=/src/fuzz/svg.dict /src/fuzz/seeds" ;;
+      pipeline_ops) args="-max_len=512 $out/corpus" ;;
+      decode_bytes) args="-max_len=262144 $out/corpus /src/fuzz/seeds" ;;
+      svg_input)    args="-max_len=4096 -dict=/src/fuzz/svg.dict $out/corpus /src/fuzz/seeds" ;;
     esac
     [ -z "$FUZZ_STRICT" ] && unset FUZZ_STRICT
     cd "$out"
     exec "$bin" -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=2048 -timeout=30 -print_final_stats=1 \
-      -artifact_prefix="$out/artifacts/" '"$*"' $args "$out/corpus"
+      -artifact_prefix="$out/artifacts/" '"$*"' $args
   '

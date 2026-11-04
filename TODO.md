@@ -8,3 +8,4 @@ This document outlines all the remaining features required to bring `sharp-rs` u
 
 ## Future / Advanced
 - `[ ]` Streams (Piping Tokio `AsyncRead`/`AsyncWrite` streams directly into `libvips`).
+- `[ ]` Cancellation or timeouts for running pipelines (`vips_image_set_kill`).

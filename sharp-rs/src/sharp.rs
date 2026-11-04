@@ -10,6 +10,9 @@ use std::sync::Arc;
 /// The same default as Node's `sharp` uses for input, which is 16383 x 16383.
 const DEFAULT_PIXEL_LIMIT: u64 = 268_402_689;
 
+/// The same default as Node's `sharp`, which is CMYK with alpha.
+const DEFAULT_CHANNEL_LIMIT: u32 = 5;
+
 /// How an image is fitted to the dimensions given to [`Sharp::resize`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fit {
@@ -201,6 +204,7 @@ pub struct Sharp {
     pub(crate) quality: Option<u8>,
     pub(crate) limit_input_pixels: u64,
     pub(crate) limit_output_pixels: u64,
+    pub(crate) limit_input_channels: u32,
     pub(crate) fail_on: FailOn,
     pub(crate) allow_svg: bool,
 }
@@ -218,6 +222,7 @@ impl Sharp {
             quality: None,
             limit_input_pixels: DEFAULT_PIXEL_LIMIT,
             limit_output_pixels: DEFAULT_PIXEL_LIMIT,
+            limit_input_channels: DEFAULT_CHANNEL_LIMIT,
             fail_on: FailOn::default(),
             allow_svg: false,
         }
@@ -363,6 +368,16 @@ impl Sharp {
         self
     }
 
+    /// Rejects inputs with more than this many channels, checked from the header.
+    /// TIFF can claim up to 10,000, which lets a 416 byte file use gigabytes,
+    /// whatever its size in pixels.
+    ///
+    /// The default is 5, enough for CMYK with alpha. Zero removes the limit.
+    pub fn limit_input_channels(mut self, channels: u32) -> Self {
+        self.limit_input_channels = channels;
+        self
+    }
+
     /// Rejects a resize that would produce more than this many pixels (width x
     /// height), before doing the work. This stops a small image being turned into
     /// a huge one.
@@ -410,7 +425,8 @@ impl Sharp {
     /// Runs the pipeline and writes the encoded image to `path`.
     ///
     /// `path` may be the same file as the input. It's replaced in one step, so a
-    /// failure leaves any existing file untouched.
+    /// failure leaves any existing file untouched, unless the file is writable but
+    /// its directory isn't. It's then overwritten in place, without that guarantee.
     pub fn to_file(self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
         let preferred = if self.format.is_none() { Some(format_from_extension(path)?) } else { None };
@@ -438,7 +454,16 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         _ => {}
     }
 
-    let mut file = match std::fs::File::create_new(&temporary) {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // The temporary file holds the same data, so it mustn't be readable by anyone
+    // who can't read the file it's replacing.
+    #[cfg(unix)]
+    if let Ok(existing) = std::fs::metadata(&target) {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(existing.permissions().mode() & 0o777);
+    }
+    let mut file = match options.open(&temporary) {
         Ok(file) => file,
         // A file can be writable in a directory that isn't.
         Err(error) if error.kind() == ErrorKind::PermissionDenied && target.is_file() => {

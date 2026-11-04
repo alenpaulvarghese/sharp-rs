@@ -1035,6 +1035,22 @@ mod header_lies {
     // claiming 16383 x 16383 takes 650 MB). With the default four
     // pipelines that is 10 GB from four small uploads. Node's sharp has the
     // same default limit and the same behaviour.
+    // TIFF allows up to 10,000 samples per pixel, and libtiff allocates a strip of
+    // that size before anything fails. This 416 byte file claims only 781 x 128, so
+    // no pixel limit stops it, and it got processes killed at 2.6 GB. Sharp has the
+    // same check, and this was missing until a security review found it.
+    #[test]
+    fn a_tiff_claiming_thousands_of_channels_is_refused_from_its_header() {
+        let bytes = include_bytes!("hostile/seeds/many-samples.tif");
+        let outcome = Attack::bytes("many samples", bytes, &["fmt=png"]).max_rss_mb(100).timeout(20).run();
+        outcome.assert_all_err();
+        assert!(outcome.only().detail.contains("channels"), "{:?}", outcome.only());
+        assert!(matches!(
+            Sharp::from_bytes(bytes.as_slice()).png().to_vec(),
+            Err(SharpError::TooManyChannels { channels: 10_000, limit: 5 })
+        ));
+    }
+
     // Within the default pixel limit, so nothing rejects it, and a progressive JPEG
     // has to be buffered whole. Services should set a lower limit_input_pixels.
     #[test]

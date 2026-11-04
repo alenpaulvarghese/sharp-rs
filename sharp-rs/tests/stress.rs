@@ -10,7 +10,7 @@
 //! describe behaviour that is currently broken. Un-ignore them after the fix.
 //!
 //! Unix only: some tests use named pipes to hold a pipeline mid-flight.
-#![cfg(unix)]
+#![cfg(all(unix, feature = "tokio"))]
 
 mod common;
 
@@ -183,36 +183,54 @@ fn inputs() -> &'static Inputs {
 
 /// A pipeline that stays busy for a while: encoding noise as AVIF is slow in
 /// libvips' own code. That makes "a pipeline is running right now" something a
-/// test can rely on while it does other things.
+/// test can rely on while it does other things. How slow depends on the machine
+/// and on libvips' thread count, so the size is calibrated for a target duration.
 struct Hold {
     side: u32,
 }
 
+fn noise_png(side: u32) -> Vec<u8> {
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as u8
+    };
+    let pixels: Vec<[u8; 3]> = (0..side * side).map(|_| [next(), next(), next()]).collect();
+    rgb_png(side, side, |x, y| pixels[(y * side + x) as usize])
+}
+
+fn slow_pipeline(noise: Vec<u8>) -> Sharp {
+    Sharp::from_bytes(noise).avif().quality(80)
+}
+
 impl Hold {
-    /// About a second.
-    fn new() -> Self {
-        Self { side: 1000 }
+    fn lasting(seconds: f64) -> Self {
+        static SECONDS_PER_PIXEL: OnceLock<f64> = OnceLock::new();
+        const SAMPLE: u32 = 300;
+        let rate = *SECONDS_PER_PIXEL.get_or_init(|| {
+            let noise = noise_png(SAMPLE);
+            let start = std::time::Instant::now();
+            slow_pipeline(noise).to_vec().unwrap();
+            start.elapsed().as_secs_f64() / f64::from(SAMPLE * SAMPLE)
+        });
+        Self { side: (seconds / rate).sqrt().clamp(f64::from(SAMPLE), 4000.0) as u32 }
     }
 
-    /// Several seconds, for tests that measure a window of time during the hold.
-    /// Check those by removing what they protect: too short a hold makes them
-    /// pass regardless.
+    /// About a second.
+    fn new() -> Self {
+        Self::lasting(1.0)
+    }
+
+    /// Long enough for tests that measure a window of time during the hold. Check
+    /// those by removing what they protect: too short a hold makes them pass regardless.
     fn long() -> Self {
-        Self { side: 1800 }
+        Self::lasting(4.0)
     }
 
     fn pipeline(&self) -> Sharp {
-        let side = self.side;
-        let mut state = 0x2545_f491_4f6c_dd1du64;
-        let mut next = move || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state as u8
-        };
-        let pixels: Vec<[u8; 3]> = (0..side * side).map(|_| [next(), next(), next()]).collect();
-        let noise = rgb_png(side, side, |x, y| pixels[(y * side + x) as usize]);
-        Sharp::from_bytes(noise).avif().quality(80)
+        slow_pipeline(noise_png(self.side))
     }
 }
 
@@ -746,6 +764,7 @@ fn hammer_error_buffer(threads: usize, rounds: usize) -> (usize, usize) {
                                 wrong.fetch_add(1, Ordering::SeqCst);
                             }
                             assert!(!message.trim().is_empty(), "an error with no text at all");
+                            assert!(!message.contains("threadpool completed"), "a routine log line was reported as the error: {message}");
                             if message.contains(text) {
                                 tally.right_message.fetch_add(1, Ordering::SeqCst);
                             } else if message.contains("no details") {
@@ -808,6 +827,17 @@ isolated! {
             let residue = take_vips_error_buffer();
             assert_eq!(residue, "", "{} left text in the error buffer, which a later failure would report as its own", case.name);
         }
+    }
+}
+
+isolated! {
+    /// A successful pipeline can leave text behind, such as damage it was told to
+    /// tolerate, which must not end up in an unrelated pipeline's error.
+    fn tolerated_damage_does_not_appear_in_a_later_error() {
+        let mut tiff = std::fs::read(fixture("rgb.tiff")).unwrap();
+        tiff.truncate(tiff.len() / 2);
+        Sharp::from_bytes(tiff).fail_on(FailOn::None).png().to_vec().unwrap();
+        assert_eq!(take_vips_error_buffer(), "");
     }
 }
 

@@ -424,6 +424,49 @@ mod output {
     }
 
     #[test]
+    fn the_channel_limit_can_be_changed() {
+        let rgb = || Sharp::from_bytes(solid_png(8, 8)).png();
+        assert!(matches!(rgb().limit_input_channels(2).to_vec(), Err(SharpError::TooManyChannels { channels: 3, limit: 2 })));
+        assert!(rgb().limit_input_channels(3).to_vec().is_ok());
+        assert!(rgb().limit_input_channels(0).to_vec().is_ok());
+    }
+
+    #[test]
+    fn cmyk_with_alpha_is_within_the_default_channel_limit() {
+        assert!(Sharp::from_path(fixture("cmyk.jpg")).png().to_vec().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn to_file_never_exposes_a_private_files_contents_while_writing() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_path("private.png");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let dir = path.parent().unwrap().to_path_buf();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watcher = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut widest = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                        if let Ok(metadata) = entry.metadata() {
+                            widest |= metadata.permissions().mode() & 0o077;
+                        }
+                    }
+                }
+                widest
+            })
+        };
+        for _ in 0..50 {
+            Sharp::from_bytes(solid_png(256, 256)).to_file(&path).unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(watcher.join().unwrap(), 0, "the file was readable by others while being written");
+    }
+
+    #[test]
     fn to_file_reports_io_errors_with_the_path() {
         let path = temp_path("missing-dir").join("a.png");
         let error = Sharp::from_bytes(solid_png(8, 8)).to_file(&path).unwrap_err();

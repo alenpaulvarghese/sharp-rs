@@ -242,7 +242,7 @@ fuzz_target!(|data: &[u8]| {
 
     match (&metadata, &result) {
         (Ok(meta), Err(error)) if meta.width as u64 * meta.height as u64 > LIMIT => assert!(
-            matches!(error, SharpError::InputTooLarge { .. }),
+            matches!(error, SharpError::InputTooLarge { .. } | SharpError::InputDimensionsTooLarge { .. }),
             "{}x{} is over the limit but the error is {error:?}",
             meta.width,
             meta.height

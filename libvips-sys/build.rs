@@ -1,9 +1,10 @@
 //! Locates libvips and tells Cargo how to link it, trying in order:
 //!
 //! 1. `LIBVIPS_DIR`: an explicit directory holding the shared library.
-//! 2. `pkg-config`: a system install (`brew install vips`, `apt install libvips-dev`).
-//! 3. The `bundled` feature: a checksum-pinned prebuilt from the same npm
-//!    packages Node's `sharp` installs.
+//! 2. The `bundled` feature: a checksum-pinned prebuilt from the same npm packages
+//!    Node's `sharp` installs. This is the build that's been tested and fuzzed, so
+//!    it's preferred to whatever version happens to be on the machine.
+//! 3. `pkg-config`: a system install (`brew install vips`, `apt install libvips-dev`).
 
 use std::env;
 use std::fs;
@@ -23,6 +24,11 @@ fn main() {
         return;
     }
 
+    #[cfg(feature = "bundled")]
+    if bundled::link() {
+        return;
+    }
+
     if let Ok(library) = pkg_config::Config::new().atleast_version("8.15").probe("vips") {
         if let Some(dir) = library.link_paths.first() {
             println!("cargo:libdir={}", dir.display());
@@ -30,18 +36,8 @@ fn main() {
         return;
     }
 
-    link_fallback();
-}
-
-#[cfg(feature = "bundled")]
-fn link_fallback() {
-    bundled::link();
-}
-
-#[cfg(not(feature = "bundled"))]
-fn link_fallback() {
     panic!(
-        "libvips not found: pkg-config has no `vips` >= 8.15 and the `bundled` feature is off.\n\
+        "libvips not found: no prebuilt was used and pkg-config has no `vips` >= 8.15.\n\
          Install libvips, set LIBVIPS_DIR to the directory holding it, or enable `bundled`."
     );
 }
@@ -124,13 +120,11 @@ mod bundled {
         ("aarch64-pc-windows-msvc", "sharp-libvips-win32-arm64", "f06011a56e6e50684c6b9e410b877edc7a7731d6273643619b7965dc2bdcde23"),
     ];
 
-    pub fn link() {
+    /// Returns false if this target has no prebuilt, so a system install can be tried.
+    pub fn link() -> bool {
         let target = env::var("TARGET").unwrap();
         let Some((_, package, sha256)) = PREBUILTS.iter().find(|(t, _, _)| *t == target) else {
-            panic!(
-                "libvips not found and no prebuilt exists for target `{target}`.\n\
-                 Install libvips or set LIBVIPS_DIR to the directory holding it."
-            );
+            return false;
         };
 
         // musl binaries are static by default, which can't load a shared library.
@@ -158,6 +152,7 @@ mod bundled {
         // Windows finds DLLs next to the executable, and this gives Linux and
         // macOS deployments one directory to ship from (see the README).
         copy_runtime_libs(&lib_dir, profile_dir);
+        true
     }
 
     fn fetch(package: &str, sha256: &str, cache_dir: &Path) -> Vec<u8> {

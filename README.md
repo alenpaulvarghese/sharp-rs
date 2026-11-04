@@ -19,11 +19,11 @@ let bytes = Sharp::from_path("input.jpg")
 
 | | |
 | :--- | :--- |
-| Input | `from_path`, `from_bytes`: JPEG, PNG, WebP, AVIF, GIF, TIFF, SVG |
+| Input | `from_path`, `from_bytes`: JPEG, PNG, WebP, AVIF, GIF, TIFF, and SVG with `allow_svg` |
 | Output | `jpeg`, `png`, `webp`, `avif`, `format`, with `quality` |
 | Resize | `resize`, `resize_width`, `resize_height`, `fit`, `background`, `without_enlargement` |
 | Transform | `extract`, `rotate`, `flip`, `flop`, `auto_orient` |
-| Safety | `limit_input_pixels`, `fail_on` |
+| Safety | `limit_input_pixels`, `limit_input_channels`, `limit_output_pixels`, `fail_on`, `allow_svg` |
 | Run | `to_vec`, `to_file`, `metadata`, and `*_async` versions on Tokio |
 
 Output keeps sharp's defaults: 8-bit sRGB with metadata stripped, and the same encoder settings.
@@ -31,7 +31,9 @@ Output keeps sharp's defaults: 8-bit sRGB with metadata stripped, and the same e
 ### Differences from sharp
 
 - **Operations run in the order you call them**, apart from `auto_orient`, which always runs first. In sharp, `flip` and `flop` always happen before rotation, so `.rotate(90).flip()` gives a different image. Call `.flip().rotate(Angle::D90)` for sharp's result.
-- **Rotating before a resize still decodes at reduced size.** sharp decodes at full size in that case, so pixels can differ very slightly (the dimensions are the same) in exchange for far less memory.
+- **Rotating before a resize still decodes at reduced size.** sharp decodes at full size in that case. Dimensions are the same and this uses far less memory, but pixels differ: usually by a mean of under 2 out of 255 for JPEG, and up to about 7 for WebP on noisy images.
+- **`auto_orient` turns the image before a resize**, where sharp resizes first for orientations 5-8. Dimensions are the same, and pixels differ by a mean of under 0.5 out of 255.
+- **SVG is off by default, and only known formats are accepted.** Pipelines are limited to 64 operations, and inputs to 65535 pixels on a side. See [Untrusted input](#untrusted-input).
 - `rotate` takes 90, 180 or 270 degrees.
 - Without an output format, `to_vec` keeps the input format only for JPEG, PNG, WebP and AVIF, and returns an error for the others.
 
@@ -56,6 +58,27 @@ Three settings control memory further:
 
 On Linux with glibc, sharp-rs also returns freed memory to the system after each pipeline. In a mixed server load this held about 150 MB instead of about 1 GB, with no measurable slowdown.
 
+## Untrusted input
+
+The defaults are meant to be safe for user uploads, but set limits that suit your service:
+
+```rust
+let bytes = Sharp::from_bytes(upload)
+    .limit_input_pixels(40_000_000) // the default allows over 1 GB per image
+    .auto_orient()
+    .resize(1600, 1600)
+    .fit(Fit::Inside)
+    .webp()
+    .to_vec_async()
+    .await?;
+```
+
+- **Leave SVG off.** A few kilobytes of SVG can crash the whole process with deeply nested references, or occupy a thread for minutes, and this can't be prevented from here. Only call `allow_svg` for SVG you trust. Node's sharp has the same problem but accepts SVG by default.
+- **Lower `limit_input_pixels`.** The default matches sharp, but a 600 byte progressive JPEG within it can use 500 MB, and rotating a large 16-bit PNG can use well over 1 GB.
+- **Pipelines can't be cancelled or timed out once they've started.** Dropping an async future only cancels it while it's waiting for a turn.
+- **Error messages are for your logs, and best-effort under load.** libvips has one error buffer per process, so at 8 concurrent failing pipelines about a third of messages lost some text or included another pipeline's. Don't send them to clients, as they could describe another user's upload. Whether a pipeline failed and which operation failed are always correct.
+- **`fail_on` doesn't catch all damage when shrinking on load.** libvips can miss damage in a JPEG decoded at reduced size, and Node's sharp behaves the same way on the same files.
+
 ## Installation
 
 sharp-rs isn't on crates.io yet, so depend on it from Git:
@@ -68,8 +91,8 @@ sharp-rs = { git = "https://github.com/alenpaulvarghese/sharp-rs" }
 `cargo build` doesn't need libvips installed. It looks for libvips in this order:
 
 1. **`LIBVIPS_DIR`**: a directory holding the shared library (or its parent, with a `lib/` folder).
-2. **`pkg-config`**: a system install of libvips 8.15 or newer. Format support depends on how it was built; on Debian and Ubuntu, AVIF also needs `libheif-plugin-aomenc` and `libheif-plugin-dav1d`.
-3. **The `bundled` feature** (on by default): downloads a checksum-pinned prebuilt libvips 8.18.7, the same binaries Node's `sharp` uses. To forbid downloads, use `default-features = false`.
+2. **The `bundled` feature** (on by default): downloads a checksum-pinned prebuilt libvips 8.18.7, the same binaries Node's `sharp` uses. This is the version that sharp-rs is tested and fuzzed against, so it's used even if libvips is installed on the machine.
+3. **`pkg-config`**: a system install of libvips 8.15 or newer, used with `default-features = false` or on a target with no prebuilt. Format support depends on how it was built; on Debian and Ubuntu, AVIF also needs `libheif-plugin-aomenc` and `libheif-plugin-dav1d`.
 
 | Prebuilt targets | |
 | :--- | :--- |

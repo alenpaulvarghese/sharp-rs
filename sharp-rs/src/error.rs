@@ -21,9 +21,10 @@ pub enum SharpError {
         /// The operation that failed. This is always accurate. Pixels are computed
         /// on demand, so `process` covers decoding, resizing and encoding.
         operation: &'static str,
-        /// libvips' description of the problem. libvips keeps one error buffer
-        /// per process, so when pipelines fail at the same moment this can
-        /// include another pipeline's text, or be missing its details.
+        /// libvips' description of the problem, for your logs. libvips keeps one
+        /// error buffer per process, so when pipelines fail at the same moment this
+        /// can include another pipeline's text, or be missing its details. Don't
+        /// send it to clients, as it could describe another user's upload.
         message: String,
     },
     /// The input is wider or taller than any real image, which is how very small
@@ -35,6 +36,14 @@ pub enum SharpError {
         /// The input's height in pixels.
         height: u32,
         /// The largest width or height allowed.
+        limit: u32,
+    },
+    /// The input has more channels than
+    /// [`Sharp::limit_input_channels`](crate::Sharp::limit_input_channels) allows.
+    TooManyChannels {
+        /// The number of channels the input claims to have.
+        channels: u32,
+        /// The limit it exceeded.
         limit: u32,
     },
     /// The output would have more pixels than
@@ -75,6 +84,9 @@ impl fmt::Display for SharpError {
             Self::Vips { operation, message } => write!(f, "{operation} failed: {message}"),
             Self::InputDimensionsTooLarge { width, height, limit } => {
                 write!(f, "input is {width}x{height}, which exceeds the largest allowed side of {limit}")
+            }
+            Self::TooManyChannels { channels, limit } => {
+                write!(f, "input has {channels} channels, which exceeds the limit of {limit}")
             }
             Self::OutputTooLarge { pixels, limit } => {
                 write!(f, "output would have {pixels} pixels, which exceeds the limit of {limit}")

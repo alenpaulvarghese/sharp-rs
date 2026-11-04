@@ -91,6 +91,7 @@ extern "C" {
 
     // Errors
     pub fn vips_error_buffer_copy() -> *mut ::std::os::raw::c_char;
+    pub fn vips_error_clear();
 
     // Reference-counted memory areas
     pub fn vips_area_unref(area: *mut VipsArea);

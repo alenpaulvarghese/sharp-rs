@@ -13,18 +13,20 @@ use std::sync::OnceLock;
 const END: *const c_char = null();
 
 thread_local! {
-    /// The last message libvips logged on this thread. Some loaders only explain a
-    /// failure in a log message, and this one can't be taken by another pipeline.
+    /// The last warning libvips logged on this thread. Some loaders only explain a
+    /// bad header in a log message, and this one can't be taken by another pipeline.
+    /// Decoding happens on libvips' own threads, so it doesn't cover those failures.
     static LAST_LOG_MESSAGE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 unsafe extern "C" fn remember_log_message(
     _domain: *const c_char,
-    _level: c_int,
+    level: c_int,
     message: *const c_char,
     _user_data: *mut c_void,
 ) {
-    if message.is_null() {
+    // Lower levels are routine, such as "threadpool completed", and explain nothing.
+    if message.is_null() || level & (G_LOG_LEVEL_WARNING | G_LOG_LEVEL_CRITICAL) == 0 {
         return;
     }
     let message = CStr::from_ptr(message).to_string_lossy().into_owned();
@@ -37,6 +39,11 @@ fn init() -> Result<()> {
     INIT.get_or_init(|| unsafe {
         if vips_init(c"sharp-rs".as_ptr()) != 0 {
             return Err(take_error());
+        }
+        // Options such as `keep=none` would otherwise fail on every single image.
+        let (major, minor) = (vips_version(0), vips_version(1));
+        if (major, minor) < (8, 15) {
+            return Err(format!("libvips {major}.{minor} is too old; 8.15 or newer is needed"));
         }
         // Every pipeline opens a new source, so nothing in the operation cache
         // could ever be reused: it would only hold on to memory and open files.
@@ -105,6 +112,12 @@ pub(crate) fn release_freed_memory() {
         }
         unsafe { malloc_trim(0) };
     }
+}
+
+/// Discards error text that a successful pipeline left behind, such as damage it
+/// was told to tolerate, so that it can't appear in another pipeline's error.
+pub(crate) fn clear_errors() {
+    unsafe { vips_error_clear() };
 }
 
 /// Takes libvips' error text. The buffer is shared by the whole process, so a
