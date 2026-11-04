@@ -138,8 +138,15 @@ impl Source {
         let c_path = path_to_cstring(path)?;
         // libvips' error for this wouldn't name the file, and may not survive
         // a concurrent failure, so check it here where the error is reliable.
-        std::fs::metadata(path)
+        let metadata = std::fs::metadata(path)
             .map_err(|source| SharpError::Io { path: path.to_path_buf(), source })?;
+        // Opening a named pipe would block forever, holding a pipeline slot.
+        if !metadata.is_file() {
+            return Err(SharpError::InvalidArgument(format!(
+                "{} is not a regular file",
+                path.display()
+            )));
+        }
         let ptr = unsafe { vips_source_new_from_file(c_path.as_ptr()) };
         if ptr.is_null() {
             return Err(vips_error("open"));

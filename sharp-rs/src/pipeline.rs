@@ -45,7 +45,7 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
         let Opened { source, _svg_lock } = open(sharp)?;
         let base_options = load_options(sharp);
         let input = Image::load(&source, &CString::new(base_options.as_str()).expect("no NUL bytes"))?;
-        check_pixel_limit(&input, sharp.limit_input_pixels)?;
+        check_input_limits(&input, sharp.limit_input_pixels)?;
         let format = match sharp.format.or(preferred) {
             Some(format) => format,
             None => input_format(&input)?,
@@ -56,7 +56,10 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
         let input = match shrink_on_load_option(&input, orientation, sharp)? {
             Some(shrink) => {
                 let options = format!("{base_options},{shrink}");
-                Image::load(&source, &CString::new(options).expect("no NUL bytes"))?
+                let reloaded = Image::load(&source, &CString::new(options).expect("no NUL bytes"))?;
+                // SVG is rendered at the new scale, which can make it larger.
+                check_input_limits(&reloaded, sharp.limit_input_pixels)?;
+                reloaded
             }
             None => input,
         };
@@ -92,10 +95,46 @@ pub(crate) fn metadata(sharp: &Sharp) -> Result<Metadata> {
     })
 }
 
-fn check_pixel_limit(image: &Image, limit: u64) -> Result<()> {
-    let pixels = image.width() as u64 * image.height() as u64;
-    if limit > 0 && pixels > limit {
+fn check_input_limits(image: &Image, limit: u64) -> Result<()> {
+    if limit == 0 {
+        return Ok(());
+    }
+    let (width, height) = (image.width() as u32, image.height() as u32);
+    if width.max(height) > MAX_INPUT_DIMENSION {
+        return Err(SharpError::InputDimensionsTooLarge { width, height, limit: MAX_INPUT_DIMENSION });
+    }
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > limit {
         return Err(SharpError::InputTooLarge { pixels, limit });
+    }
+    Ok(())
+}
+
+/// Checks the size a resize would reach, including before any crop and after any
+/// padding, as both of those stages have to be computed.
+fn check_output_limit(
+    (width, height): (i32, i32),
+    (hshrink, vshrink): (f64, f64),
+    (target_width, target_height): (Option<i32>, Option<i32>),
+    sharp: &Sharp,
+) -> Result<()> {
+    if sharp.limit_output_pixels == 0 {
+        return Ok(());
+    }
+    let scaled_width = (f64::from(width) / hshrink).round();
+    let scaled_height = (f64::from(height) / vshrink).round();
+    let canvas_width = f64::from(target_width.unwrap_or(0)).max(scaled_width);
+    let canvas_height = f64::from(target_height.unwrap_or(0)).max(scaled_height);
+    let largest = if sharp.fit == Fit::Contain {
+        canvas_width * canvas_height
+    } else {
+        scaled_width * scaled_height
+    };
+    if largest > sharp.limit_output_pixels as f64 {
+        return Err(SharpError::OutputTooLarge {
+            pixels: largest as u64,
+            limit: sharp.limit_output_pixels,
+        });
     }
     Ok(())
 }
@@ -135,8 +174,23 @@ fn open(sharp: &Sharp) -> Result<Opened> {
     Ok(Opened { source, _svg_lock })
 }
 
+/// More than this overflows the stack, as libvips evaluates and frees a pipeline
+/// recursively. That happens at around 1,400 operations, and nothing useful needs 64.
+const MAX_OPERATIONS: usize = 64;
+
+/// Decoders allocate buffers based on width, so a file of a few hundred bytes
+/// claiming to be 16,000,000 x 16 can use gigabytes, despite passing a pixel limit.
+const MAX_INPUT_DIMENSION: u32 = 65535;
+
 fn validate(sharp: &Sharp) -> Result<()> {
     let invalid = |message: String| Err(SharpError::InvalidArgument(message));
+
+    if sharp.ops.len() > MAX_OPERATIONS {
+        return invalid(format!(
+            "a pipeline can have at most {MAX_OPERATIONS} operations, got {}",
+            sharp.ops.len()
+        ));
+    }
 
     for op in &sharp.ops {
         match *op {
@@ -332,6 +386,12 @@ fn apply_resize(image: Image, resize: Resize, sharp: &Sharp) -> Result<Image> {
         sharp.fit,
         sharp.without_enlargement,
     );
+    check_output_limit(
+        (image.width(), image.height()),
+        (hshrink, vshrink),
+        (target_width, target_height),
+        sharp,
+    )?;
 
     let scale = |image: &Image| image.resize(1.0 / hshrink, 1.0 / vshrink);
     let resized = if hshrink == 1.0 && vshrink == 1.0 {

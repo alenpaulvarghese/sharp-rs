@@ -612,7 +612,8 @@ mod child {
                 let kind = match &error {
                     SharpError::InvalidArgument(_) => "InvalidArgument",
                     SharpError::Vips { .. } => "Vips",
-                    SharpError::InputTooLarge { .. } => "InputTooLarge",
+                    SharpError::InputTooLarge { .. } | SharpError::InputDimensionsTooLarge { .. } => "InputTooLarge",
+                    SharpError::OutputTooLarge { .. } => "OutputTooLarge",
                     SharpError::Io { .. } => "Io",
                     _ => "Other",
                 };
@@ -1034,14 +1035,30 @@ mod header_lies {
     // claiming 16383 x 16383 takes 650 MB). With the default four
     // pipelines that is 10 GB from four small uploads. Node's sharp has the
     // same default limit and the same behaviour.
+    // Within the default pixel limit, so nothing rejects it, and a progressive JPEG
+    // has to be buffered whole. Services should set a lower limit_input_pixels.
     #[test]
-    #[ignore = "BUG: tiny files claiming very wide images make decoders allocate gigabytes"]
+    #[ignore = "LIMITATION: a tiny progressive JPEG claiming 16383 x 16383 uses about 500 MB, as in sharp; lower limit_input_pixels to prevent it"]
+    fn a_tiny_progressive_jpeg_within_the_pixel_limit_stays_small() {
+        let bytes = jpeg_claiming(seed("progressive.jpg"), 16383, 16383);
+        let outcome = Attack::bytes("progressive jpeg", &bytes, &["fmt=png"]).max_rss_mb(600).timeout(30).run();
+        assert!(outcome.peak_rss_mb <= 300, "{} bytes used {} MB", bytes.len(), outcome.peak_rss_mb);
+    }
+
+    #[test]
+    fn a_lower_pixel_limit_stops_a_tiny_progressive_jpeg() {
+        let bytes = jpeg_claiming(seed("progressive.jpg"), 16383, 16383);
+        let outcome = Attack::bytes("progressive jpeg", &bytes, &["limit=40000000", "fmt=png"]).max_rss_mb(100).timeout(30).run();
+        outcome.assert_all_err();
+        assert_eq!(outcome.only().kind, "InputTooLarge");
+    }
+
+    #[test]
     fn tiny_files_claiming_very_wide_images_do_not_allocate_gigabytes() {
         let lies = [
             ("tiff 16000000 x 16", tiff_claiming(seed("plain.tif"), 16_000_000, 16)),
             ("avif 16711704 x 16", avif_claiming(seed("image.avif"), 16_711_704, 16)),
             ("png 16000000 x 16", png_claiming(16_000_000, 16, 8, 2)),
-            ("progressive jpeg 16383 x 16383", jpeg_claiming(seed("progressive.jpg"), 16383, 16383)),
         ];
         let mut failures = Vec::new();
         for (name, bytes) in lies {
@@ -1104,7 +1121,7 @@ mod pixel_limit {
         ];
         for (name, bytes) in cases {
             match Sharp::from_bytes(bytes).allow_svg().to_vec() {
-                Err(SharpError::InputTooLarge { .. }) => {}
+                Err(SharpError::InputTooLarge { .. } | SharpError::InputDimensionsTooLarge { .. }) => {}
                 other => panic!("{name}: {other:?}"),
             }
         }
@@ -1139,7 +1156,6 @@ mod pixel_limit {
     // size comes from `resize`; it does enforce the limit when the size comes
     // from the `density` option ("Input image exceeds pixel limit").
     #[test]
-    #[ignore = "BUG: SVG shrink-on-load reloads at a larger scale without re-checking limit_input_pixels"]
     fn svg_scaled_up_by_shrink_on_load_still_respects_limit_input_pixels() {
         let bytes = svg(r#"width="100" height="100""#, r#"<rect width="100" height="100" fill="red"/>"#);
         let outcome = Attack::bytes("svg", &bytes, &["limit=20000", "ops=resize:6000x6000", "fmt=png"])
@@ -1684,7 +1700,6 @@ mod paths {
     // requiring a regular file would turn this into an error. Node's sharp has
     // the same problem, since it opens the path the same way.
     #[test]
-    #[ignore = "BUG: from_path on a FIFO blocks forever"]
     fn a_fifo_is_an_error_not_a_hang() {
         let fifo = temp_path("pipe");
         let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
@@ -1936,8 +1951,11 @@ mod boundaries {
                             let pixels = decode_png(&png);
                             assert_eq!((pixels.width, pixels.height), (tw, th), "{w}x{h} -> {tw}x{th} {fit:?}");
                         }
-                        // libvips refuses to scale a 1-pixel axis by thousands.
-                        Err(SharpError::Vips { .. }) => assert!(w == 1 || h == 1, "{w}x{h} -> {tw}x{th} {fit:?}"),
+                        // libvips refuses to scale a 1-pixel axis by thousands, and scaling a
+                        // sliver can pass through a billion pixels on its way to being cropped.
+                        Err(SharpError::Vips { .. } | SharpError::OutputTooLarge { .. }) => {
+                            assert!(w == 1 || h == 1, "{w}x{h} -> {tw}x{th} {fit:?}");
+                        }
                         Err(other) => panic!("{w}x{h} -> {tw}x{th} {fit:?}: {other}"),
                     }
                 }
@@ -2012,14 +2030,14 @@ mod boundaries {
     }
 
     #[test]
-    fn jpeg_webp_and_avif_encoders_refuse_oversized_output_cheaply() {
-        for (format, limit_name) in [("jpeg", "65500"), ("webp", "too large"), ("avif", "too large")] {
+    fn oversized_output_is_refused_before_it_reaches_the_encoder() {
+        for format in ["jpeg", "webp", "avif"] {
             let outcome = Attack::bytes(format, &solid_png(8, 8), &["ops=resize:100000x100000", &format!("fmt={format}")])
                 .timeout(20)
                 .max_rss_mb(400)
                 .run();
             outcome.assert_all_err();
-            assert!(outcome.only().detail.contains(limit_name), "{:?}", outcome.only());
+            assert_eq!(outcome.only().kind, "OutputTooLarge", "{:?}", outcome.only());
         }
     }
 
@@ -2050,14 +2068,14 @@ mod boundaries {
     }
 
     #[test]
-    fn hundreds_of_chained_operations_work() {
-        let outcome = Attack::bytes("png", &solid_png(40, 30), &["ops=flop*500;flip*200;rotate:90*200", "fmt=png"]).timeout(30).run();
+    fn the_maximum_number_of_chained_operations_works() {
+        let outcome = Attack::bytes("png", &solid_png(40, 30), &["ops=flop*24;flip*20;rotate:90*20", "fmt=png"]).timeout(30).run();
         outcome.assert_all_ok();
     }
 
     #[test]
     fn a_long_chain_of_extracts_works() {
-        let outcome = Attack::bytes("png", &solid_png(40, 30), &["ops=extract:0,0,40,30*500", "fmt=png"]).timeout(30).run();
+        let outcome = Attack::bytes("png", &solid_png(40, 30), &["ops=extract:0,0,40,30*64", "fmt=png"]).timeout(30).run();
         outcome.assert_all_ok();
     }
 
@@ -2069,7 +2087,6 @@ mod boundaries {
     // crashed with it. Node's sharp can't queue this many: its rotate, flip
     // and flop are single settings.
     #[test]
-    #[ignore = "BUG: thousands of chained operations overflow the stack and kill the process"]
     fn thousands_of_chained_operations_must_not_crash() {
         for ops in ["ops=flop*20000", "ops=flip*20000", "ops=rotate:90*20000", "ops=extract:0,0,40,30*20000"] {
             let outcome = Attack::bytes("png", &solid_png(40, 30), &[ops, "fmt=png"]).timeout(60).run();
@@ -2083,7 +2100,6 @@ mod boundaries {
     // `resize_width`. Memory grows with the compressed output, about 100 MB/s,
     // until the process is killed. sharp does the same.
     #[test]
-    #[ignore = "BUG: no cap on output pixels; one small request can use all CPU and memory"]
     fn requesting_gigapixel_output_is_refused() {
         let narrow = solid_png(1, 1000);
         for (name, args) in [
@@ -2110,7 +2126,7 @@ mod boundaries {
     // million pixels as "small" would allow: about 290 MB for a 1 MB upload,
     // per concurrent pipeline.
     #[test]
-    #[ignore = "BUG: memory held for rotate/flip/auto_orient is not bounded by anything but the pixel count"]
+    #[ignore = "LIMITATION: rotate, flip and auto_orient hold the image in memory, bounded only by limit_input_pixels, as in sharp"]
     fn rotating_a_large_sixteen_bit_image_stays_within_a_memory_budget() {
         let mut png = Vec::new();
         {

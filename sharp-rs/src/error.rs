@@ -25,6 +25,25 @@ pub enum SharpError {
         /// include another pipeline's text, or be missing its details.
         message: String,
     },
+    /// The input is wider or taller than any real image, which is how very small
+    /// files make decoders allocate gigabytes.
+    /// [`Sharp::limit_input_pixels`](crate::Sharp::limit_input_pixels)`(0)` allows it.
+    InputDimensionsTooLarge {
+        /// The input's width in pixels.
+        width: u32,
+        /// The input's height in pixels.
+        height: u32,
+        /// The largest width or height allowed.
+        limit: u32,
+    },
+    /// The output would have more pixels than
+    /// [`Sharp::limit_output_pixels`](crate::Sharp::limit_output_pixels) allows.
+    OutputTooLarge {
+        /// The number of pixels the pipeline would produce.
+        pixels: u64,
+        /// The limit it exceeded.
+        limit: u64,
+    },
     /// The input has more pixels than [`Sharp::limit_input_pixels`](crate::Sharp::limit_input_pixels) allows.
     InputTooLarge {
         /// The input's width multiplied by its height.
@@ -53,6 +72,12 @@ impl fmt::Display for SharpError {
             }
             Self::UnsupportedInput { format } => write!(f, "`{format}` input isn't supported"),
             Self::Vips { operation, message } => write!(f, "{operation} failed: {message}"),
+            Self::InputDimensionsTooLarge { width, height, limit } => {
+                write!(f, "input is {width}x{height}, which exceeds the largest allowed side of {limit}")
+            }
+            Self::OutputTooLarge { pixels, limit } => {
+                write!(f, "output would have {pixels} pixels, which exceeds the limit of {limit}")
+            }
             Self::InputTooLarge { pixels, limit } => {
                 write!(f, "input has {pixels} pixels, which exceeds the limit of {limit}")
             }

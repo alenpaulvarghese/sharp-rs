@@ -19,7 +19,6 @@ use sharp_rs::{set_concurrency, set_max_pipelines, Angle, Color, FailOn, Fit, Sh
 use std::collections::{hash_map::DefaultHasher, BTreeMap};
 use std::ffi::{c_char, c_void, CStr};
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, OnceLock};
@@ -182,45 +181,30 @@ fn inputs() -> &'static Inputs {
     })
 }
 
-/// A named pipe that holds a pipeline inside libvips: the pipeline blocks
-/// opening the file until `release` is called. That makes "a pipeline is
-/// running right now" something a test can control without sleeping for work.
-struct Hold {
-    path: PathBuf,
-    released: AtomicBool,
-}
+/// A pipeline that stays busy for a second or two: encoding noise as AVIF is
+/// slow in libvips' own code. That makes "a pipeline is running right now"
+/// something a test can rely on while it does other things.
+struct Hold;
 
 impl Hold {
     fn new() -> Self {
-        let path = temp_path("hold.png");
-        let made = Command::new("mkfifo").arg(&path).status().expect("mkfifo is needed");
-        assert!(made.success());
-        Self { path, released: AtomicBool::new(false) }
+        Self
     }
 
-    /// A pipeline over this file, which blocks until `release`.
     fn pipeline(&self) -> Sharp {
-        Sharp::from_path(&self.path).resize_width(8).png()
-    }
-
-    fn release(&self) {
-        if self.released.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let path = self.path.clone();
-        std::thread::spawn(move || {
-            use std::io::Write;
-            if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(path) {
-                let _ = file.write_all(&solid_png(16, 16));
-            }
+        static NOISE: OnceLock<Vec<u8>> = OnceLock::new();
+        let noise = NOISE.get_or_init(|| {
+            let mut state = 0x2545_f491_4f6c_dd1du64;
+            let mut next = move || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            };
+            let pixels: Vec<[u8; 3]> = (0..1000 * 1000).map(|_| [next(), next(), next()]).collect();
+            rgb_png(1000, 1000, |x, y| pixels[(y * 1000 + x) as usize])
         });
-    }
-}
-
-impl Drop for Hold {
-    fn drop(&mut self) {
-        // Never leave a pipeline blocked, or a runtime can't shut down.
-        self.release();
+        Sharp::from_bytes(noise.clone()).avif().quality(80)
     }
 }
 
@@ -537,7 +521,7 @@ fn the_macos_leaks_tool_finds_no_unreachable_allocation_after_every_path() {
         .unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let ready = within("child workload", 90, move || {
-        let found = lines.any(|line| line.map_or(false, |line| line.trim().ends_with("READY")));
+        let found = lines.any(|line| line.is_ok_and(|line| line.trim().ends_with("READY")));
         (found, lines)
     });
     assert!(ready.0, "the child exited before finishing its workload");
@@ -603,7 +587,8 @@ fn varied_jobs() -> Vec<(String, Sharp)> {
         ("rgba", Sharp::from_bytes(i.rgba.clone())),
         ("svg", Sharp::from_bytes(i.svg.clone()).allow_svg()),
     ];
-    let steps: Vec<(&str, fn(Sharp) -> Sharp)> = vec![
+    type Step = (&'static str, fn(Sharp) -> Sharp);
+    let steps: Vec<Step> = vec![
         ("cover", |s| s.resize(100, 80)),
         ("contain", |s| s.resize(130, 90).fit(Fit::Contain).background(Color { r: 200, g: 10, b: 10, a: 255 })),
         ("fill", |s| s.resize(51, 93).fit(Fit::Fill)),
@@ -693,7 +678,7 @@ const FAILURES: [(&str, &str, &str); 4] = [
     ("junk", "load", "not in a known format"),
     ("truncated png", "encode", "libpng"),
     ("truncated jpeg", "encode", "JPEG"),
-    ("directory", "open", "directory"),
+    ("cut-off png header", "load", ""),
 ];
 
 /// Runs failing and succeeding pipelines together. Success, failure and the
@@ -727,7 +712,7 @@ fn hammer_error_buffer(threads: usize, rounds: usize) -> (usize, usize) {
                         0 => Sharp::from_bytes(vec![1u8; 4000]).to_vec(),
                         1 => Sharp::from_bytes(truncated_png.clone()).jpeg().to_vec(),
                         2 => Sharp::from_bytes(truncated_jpeg.clone()).png().to_vec(),
-                        3 => Sharp::from_path("/").to_vec(),
+                        3 => Sharp::from_bytes(b"\x89PNG\r\n\x1a\n\0\0".to_vec()).to_vec(),
                         4 => Sharp::from_bytes(jpeg.clone()).resize(80, 60).webp().to_vec(),
                         _ => Sharp::from_bytes(png.clone()).resize(80, 60).fit(Fit::Contain).jpeg().to_vec(),
                     };
@@ -1029,10 +1014,6 @@ isolated! {
                     for task in queued {
                         assert!(task.await.unwrap_err().is_cancelled());
                     }
-                    for hold in &holds {
-                        hold.released.store(false, Ordering::SeqCst);
-                        hold.release();
-                    }
                     for task in running {
                         let _ = task.await;
                     }
@@ -1041,8 +1022,6 @@ isolated! {
                     for task in fresh {
                         task.await.unwrap().unwrap_or_else(|e| panic!("round {round}: {e}"));
                     }
-                    // The released holds wrote one PNG each; wait for the FIFOs to be reusable.
-                    settle().await;
                 }
             });
         });
@@ -1058,18 +1037,9 @@ isolated! {
             rt.block_on(async {
                 let async_pipeline = tokio::spawn(hold.pipeline().to_vec_async());
                 settle().await;
-                // Free the slot shortly, from outside the runtime.
-                let releaser = std::thread::spawn({
-                    let hold = hold.clone();
-                    move || {
-                        std::thread::sleep(Duration::from_millis(300));
-                        hold.release();
-                    }
-                });
                 // Blocks this runtime thread on the pipeline gate until the slot frees.
                 let sync_output = Sharp::from_bytes(solid_png(32, 32)).resize_width(8).png().to_vec().unwrap();
                 assert!(!sync_output.is_empty());
-                releaser.join().unwrap();
                 async_pipeline.await.unwrap().unwrap();
             });
         });
@@ -1119,7 +1089,6 @@ isolated! {
     /// fewer permits than asked, because the rest are in use. The async gate then
     /// stays larger than the limit for good, so a burst of requests no longer waits
     /// without a thread: each one takes a blocking thread and parks on the sync gate.
-    #[ignore = "BUG: set_max_pipelines forgets too few async permits when lowered under load, so the async gate stays wider than the limit"]
     fn async_gate_matches_the_limit_after_lowering_it_under_load() {
         set_max_pipelines(2);
         // Two blocking threads: one for the running pipeline, one that must stay free.
@@ -1130,8 +1099,6 @@ isolated! {
                 let busy = [tokio::spawn(first.pipeline().to_vec_async()), tokio::spawn(second.pipeline().to_vec_async())];
                 settle().await;
                 set_max_pipelines(1); // both permits are in use, so only the sync gate shrinks
-                first.release();
-                second.release();
                 for task in busy {
                     task.await.unwrap().unwrap();
                 }
@@ -1142,7 +1109,6 @@ isolated! {
                 let queued = tokio::spawn(Sharp::from_bytes(solid_png(32, 32)).resize_width(8).png().to_vec_async());
                 settle().await;
                 let free = application_job_runs_within(700).await;
-                held.release();
                 running.await.unwrap().unwrap();
                 queued.await.unwrap().unwrap();
                 !free
@@ -1156,7 +1122,6 @@ isolated! {
     /// Dropping a `to_vec_async` future releases its async slot at once, but the
     /// blocking work it started keeps running and keeps its place in the sync
     /// gate. The freed slot lets the next request in, which parks a blocking thread.
-    #[ignore = "BUG: an aborted async pipeline gives up its async permit while its work is still running"]
     fn aborting_a_running_async_pipeline_keeps_its_slot_until_the_work_ends() {
         set_max_pipelines(1);
         let rt = runtime(2);
@@ -1170,7 +1135,6 @@ isolated! {
                 let next = tokio::spawn(Sharp::from_bytes(solid_png(32, 32)).resize_width(8).png().to_vec_async());
                 settle().await;
                 let free = application_job_runs_within(700).await;
-                held.release();
                 next.await.unwrap().unwrap();
                 !free
             })

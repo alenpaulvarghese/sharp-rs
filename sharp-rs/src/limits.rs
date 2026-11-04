@@ -64,8 +64,57 @@ pub(crate) fn acquire_pipeline() -> Permit<'static> {
 /// Async pipelines wait here first, so a burst of requests queues without
 /// occupying Tokio's blocking threads, which the application needs for other work.
 #[cfg(feature = "tokio")]
-pub(crate) static ASYNC_PIPELINES: LazyLock<tokio::sync::Semaphore> =
-    LazyLock::new(|| tokio::sync::Semaphore::new(default_max_pipelines()));
+pub(crate) struct AsyncGate {
+    semaphore: tokio::sync::Semaphore,
+    /// Permits that should have been removed when the limit was lowered but were
+    /// in use at the time. They're removed as they come back.
+    debt: Mutex<usize>,
+}
+
+#[cfg(feature = "tokio")]
+pub(crate) struct AsyncPermit {
+    permit: Option<tokio::sync::SemaphorePermit<'static>>,
+    gate: &'static AsyncGate,
+}
+
+#[cfg(feature = "tokio")]
+impl Drop for AsyncPermit {
+    fn drop(&mut self) {
+        let mut debt = self.gate.debt.lock().unwrap();
+        let permit = self.permit.take().expect("taken only here");
+        if *debt > 0 {
+            *debt -= 1;
+            permit.forget();
+        }
+    }
+}
+
+#[cfg(feature = "tokio")]
+impl AsyncGate {
+    fn new(limit: usize) -> Self {
+        Self { semaphore: tokio::sync::Semaphore::new(limit), debt: Mutex::new(0) }
+    }
+
+    pub(crate) async fn acquire(&'static self) -> AsyncPermit {
+        let permit = self.semaphore.acquire().await.expect("this semaphore is never closed");
+        AsyncPermit { permit: Some(permit), gate: self }
+    }
+
+    fn resize(&self, debt: &mut usize, previous: usize, limit: usize) {
+        if limit > previous {
+            let repaid = (*debt).min(limit - previous);
+            *debt -= repaid;
+            self.semaphore.add_permits(limit - previous - repaid);
+        } else {
+            let wanted = previous - limit;
+            *debt += wanted - self.semaphore.forget_permits(wanted);
+        }
+    }
+}
+
+#[cfg(feature = "tokio")]
+pub(crate) static ASYNC_PIPELINES: LazyLock<AsyncGate> =
+    LazyLock::new(|| AsyncGate::new(default_max_pipelines()));
 
 /// Sets how many pipelines may run at once across the process. Others wait
 /// their turn. The default is 4, or the number of CPU cores if that's lower.
@@ -74,17 +123,16 @@ pub(crate) static ASYNC_PIPELINES: LazyLock<tokio::sync::Semaphore> =
 /// own decode and encode buffers. Values below 1 are treated as 1.
 pub fn set_max_pipelines(limit: usize) {
     let limit = limit.max(1);
-    let previous = PIPELINES.set_limit(limit);
 
     #[cfg(feature = "tokio")]
-    if limit > previous {
-        ASYNC_PIPELINES.add_permits(limit - previous);
-    } else {
-        // Best effort, as permits in use can't be taken back. The gate above still applies.
-        ASYNC_PIPELINES.forget_permits(previous - limit);
+    {
+        // Held across both updates so that concurrent calls stay consistent.
+        let mut debt = ASYNC_PIPELINES.debt.lock().unwrap();
+        let previous = PIPELINES.set_limit(limit);
+        ASYNC_PIPELINES.resize(&mut debt, previous, limit);
     }
     #[cfg(not(feature = "tokio"))]
-    let _ = previous;
+    PIPELINES.set_limit(limit);
 }
 
 #[cfg(test)]
@@ -137,6 +185,54 @@ mod tests {
         gate.set_limit(2);
         waiter.join().unwrap();
         drop(held);
+    }
+
+    #[cfg(feature = "tokio")]
+    mod async_gate {
+        use super::*;
+
+        fn gate(limit: usize) -> &'static AsyncGate {
+            Box::leak(Box::new(AsyncGate::new(limit)))
+        }
+
+        #[tokio::test]
+        async fn lowering_while_permits_are_in_use_takes_effect_as_they_return() {
+            let gate = gate(4);
+            let permits = [gate.acquire().await, gate.acquire().await, gate.acquire().await, gate.acquire().await];
+            gate.resize(&mut gate.debt.lock().unwrap(), 4, 1);
+            drop(permits);
+            assert_eq!(gate.semaphore.available_permits(), 1);
+        }
+
+        #[tokio::test]
+        async fn raising_repays_debt_before_adding_permits() {
+            let gate = gate(4);
+            let permits = [gate.acquire().await, gate.acquire().await, gate.acquire().await, gate.acquire().await];
+            gate.resize(&mut gate.debt.lock().unwrap(), 4, 1);
+            gate.resize(&mut gate.debt.lock().unwrap(), 1, 3);
+            drop(permits);
+            assert_eq!(gate.semaphore.available_permits(), 3);
+        }
+
+        #[tokio::test]
+        async fn repeated_changes_under_load_do_not_drift() {
+            let gate = gate(4);
+            for _ in 0..50 {
+                let held = gate.acquire().await;
+                gate.resize(&mut gate.debt.lock().unwrap(), 4, 1);
+                gate.resize(&mut gate.debt.lock().unwrap(), 1, 4);
+                drop(held);
+            }
+            assert_eq!(gate.semaphore.available_permits(), 4);
+        }
+
+        #[tokio::test]
+        async fn lowering_with_free_permits_removes_them_immediately() {
+            let gate = gate(4);
+            gate.resize(&mut gate.debt.lock().unwrap(), 4, 2);
+            assert_eq!(gate.semaphore.available_permits(), 2);
+            assert_eq!(*gate.debt.lock().unwrap(), 0);
+        }
     }
 
     #[test]

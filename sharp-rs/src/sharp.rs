@@ -5,8 +5,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The same default as Node's `sharp`, which is 16383 x 16383.
-const DEFAULT_LIMIT_INPUT_PIXELS: u64 = 268_402_689;
+/// The same default as Node's `sharp` uses for input, which is 16383 x 16383.
+const DEFAULT_PIXEL_LIMIT: u64 = 268_402_689;
 
 /// How an image is fitted to the dimensions given to [`Sharp::resize`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,6 +198,7 @@ pub struct Sharp {
     pub(crate) format: Option<Format>,
     pub(crate) quality: Option<u8>,
     pub(crate) limit_input_pixels: u64,
+    pub(crate) limit_output_pixels: u64,
     pub(crate) fail_on: FailOn,
     pub(crate) allow_svg: bool,
 }
@@ -213,7 +214,8 @@ impl Sharp {
             without_enlargement: false,
             format: None,
             quality: None,
-            limit_input_pixels: DEFAULT_LIMIT_INPUT_PIXELS,
+            limit_input_pixels: DEFAULT_PIXEL_LIMIT,
+            limit_output_pixels: DEFAULT_PIXEL_LIMIT,
             fail_on: FailOn::default(),
             allow_svg: false,
         }
@@ -348,9 +350,24 @@ impl Sharp {
     /// from the header before any pixels are decoded. This protects against
     /// small files that decode to huge images.
     ///
-    /// The default is 268,402,689, or 16383 x 16383. Zero removes the limit.
+    /// The default is 268,402,689, or 16383 x 16383. Inputs wider or taller than
+    /// 65535 are also rejected, however few pixels they have. Zero removes both
+    /// limits.
+    ///
+    /// The default allows an image to use over 1 GB while decoding, so services
+    /// accepting uploads should set a limit that suits them.
     pub fn limit_input_pixels(mut self, pixels: u64) -> Self {
         self.limit_input_pixels = pixels;
+        self
+    }
+
+    /// Rejects a resize that would produce more than this many pixels (width x
+    /// height), before doing the work. This stops a small image being turned into
+    /// a huge one.
+    ///
+    /// The default is 268,402,689, or 16383 x 16383. Zero removes the limit.
+    pub fn limit_output_pixels(mut self, pixels: u64) -> Self {
+        self.limit_output_pixels = pixels;
         self
     }
 
@@ -445,11 +462,13 @@ impl Sharp {
 async fn run_blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let _permit = crate::limits::ASYNC_PIPELINES
-        .acquire()
-        .await
-        .map_err(|error| SharpError::TaskFailed(error.to_string()))?;
-    tokio::task::spawn_blocking(work)
-        .await
+    let permit = crate::limits::ASYNC_PIPELINES.acquire().await;
+    // Held by the work rather than this future, as cancelling the future doesn't
+    // stop work that has started.
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
         .map_err(|error| SharpError::TaskFailed(error.to_string()))?
 }
