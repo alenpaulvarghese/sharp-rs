@@ -1,3 +1,5 @@
+//! Public builder types, options, and synchronous or async pipeline entry points.
+
 use crate::error::{Result, SharpError};
 use crate::pipeline;
 use sharp_rs_sys::{VIPS_ANGLE_D180, VIPS_ANGLE_D270, VIPS_ANGLE_D90};
@@ -7,39 +9,40 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-/// The same default as Node's `sharp` uses for input, which is 16383 x 16383.
+/// Matches Node `sharp`'s default input limit (`16383 * 16383` pixels) so
+/// decompression bombs are rejected from header dimensions alone.
 const DEFAULT_PIXEL_LIMIT: u64 = 268_402_689;
 
-/// The same default as Node's `sharp`, which is CMYK with alpha.
+/// Matches Node `sharp`'s default channel limit (CMYK plus an alpha channel),
+/// rejecting malformed TIFF headers that claim thousands of channels.
 const DEFAULT_CHANNEL_LIMIT: u32 = 5;
 
-/// How an image is fitted to the dimensions given to [`Sharp::resize`].
+/// Strategy used to fit an image into target dimensions passed to [`Sharp::resize`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fit {
-    /// Keep the aspect ratio and crop to cover both dimensions, centred.
+    /// Keep the aspect ratio and crop centred to cover both dimensions.
     #[default]
     Cover,
     /// Keep the aspect ratio and pad with [`Sharp::background`] to fill both dimensions.
     Contain,
     /// Ignore the aspect ratio and stretch to both dimensions.
     Fill,
-    /// Keep the aspect ratio and make the image as large as possible within both dimensions.
+    /// Keep the aspect ratio and scale as large as possible within both dimensions.
     Inside,
-    /// Keep the aspect ratio and make the image as small as possible while covering both dimensions.
+    /// Keep the aspect ratio and scale as small as possible while covering both dimensions.
     Outside,
 }
 
-/// How much damage in an input image is tolerated before giving up.
+/// Severity threshold at which corrupt or truncated input causes decoding to fail.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FailOn {
-    /// Decode as much as possible. Missing areas are filled in rather than reported.
+    /// Decode as much as possible, filling missing areas instead of failing.
     None,
-    /// Fail if the file is cut short.
+    /// Fail if the input file is truncated.
     Truncated,
     /// Fail on decoding errors, including truncation.
     Error,
-    /// Fail on anything suspicious, including recoverable problems. This is the
-    /// default, matching Node's `sharp`.
+    /// Fail on any recoverable warning or error, matching Node's `sharp`.
     #[default]
     Warning,
 }
@@ -55,14 +58,14 @@ impl FailOn {
     }
 }
 
-/// A clockwise rotation.
+/// Clockwise rotation angle in 90-degree increments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Angle {
-    /// 90 degrees.
+    /// 90 degrees clockwise.
     D90,
     /// 180 degrees.
     D180,
-    /// 270 degrees.
+    /// 270 degrees clockwise.
     D270,
 }
 
@@ -76,68 +79,85 @@ impl Angle {
     }
 }
 
-/// An image format that can be written.
+/// Encoded output image format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Format {
-    /// JPEG. Default quality 80.
+    /// JPEG with a default quality of 80.
     Jpeg,
-    /// PNG. Always lossless.
+    /// Lossless PNG.
     Png,
-    /// WebP. Default quality 80.
+    /// WebP with a default quality of 80.
     Webp,
-    /// AVIF. Default quality 50.
+    /// AVIF with a default quality of 50.
     Avif,
 }
 
-/// An sRGB colour with alpha, where each channel is 0-255.
+/// An sRGB colour with an alpha channel, with each component in `0..=255`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Color {
-    /// Red.
+    /// Red channel.
     pub r: u8,
-    /// Green.
+    /// Green channel.
     pub g: u8,
-    /// Blue.
+    /// Blue channel.
     pub b: u8,
-    /// Alpha: 0 is fully transparent and 255 is opaque.
+    /// Alpha channel, where `0` is transparent and `255` is opaque.
     pub a: u8,
 }
 
 impl Color {
-    /// Opaque black.
+    /// Opaque black (`#000000ff`).
     pub const BLACK: Self = Self::rgb(0, 0, 0);
-    /// Opaque white.
+    /// Opaque white (`#ffffffff`).
     pub const WHITE: Self = Self::rgb(255, 255, 255);
-    /// Fully transparent.
+    /// Fully transparent black (`#00000000`).
     pub const TRANSPARENT: Self = Self::rgba(0, 0, 0, 0);
 
-    /// An opaque colour.
+    /// Creates an opaque colour with `a` set to `255`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::Color;
+    ///
+    /// let coral = Color::rgb(255, 127, 80);
+    /// assert_eq!(coral.a, 255);
+    /// ```
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
         Self::rgba(r, g, b, 255)
     }
 
-    /// A colour with alpha.
+    /// Creates a colour with an explicit alpha component.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::Color;
+    ///
+    /// let translucent = Color::rgba(0, 0, 0, 128);
+    /// assert_eq!(translucent.a, 128);
+    /// ```
     pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self { r, g, b, a }
     }
 }
 
-/// Information about an input image, from [`Sharp::metadata`].
+/// Header metadata read from an input image without decoding its pixels.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Metadata {
-    /// The decoder's format name: `jpeg`, `png`, `webp`, `heif` (which includes AVIF),
-    /// `gif`, `tiff` or `svg`.
+    /// Decoder format name: `jpeg`, `png`, `webp`, `heif` (including AVIF), `gif`, `tiff`, or `svg`.
     pub format: String,
-    /// Width in pixels, before any EXIF orientation is applied.
+    /// Width in pixels, before EXIF orientation is applied.
     pub width: u32,
-    /// Height in pixels of the first page, before any EXIF orientation is applied.
+    /// Height in pixels of the first page, before EXIF orientation is applied.
     pub height: u32,
-    /// Number of bands, including alpha.
+    /// Number of bands (channels), including alpha.
     pub channels: u32,
-    /// Whether the image has an alpha channel.
+    /// Whether the image includes an alpha channel.
     pub has_alpha: bool,
-    /// The EXIF orientation tag (1-8), if present.
+    /// EXIF orientation tag (`1..=8`), if present.
     pub orientation: Option<u8>,
     /// Number of pages or animation frames.
     pub pages: u32,
@@ -178,21 +198,32 @@ pub(crate) enum Op {
     Flop,
 }
 
-/// An image processing pipeline.
+/// Lazy image-processing pipeline builder backed by `libvips`.
 ///
-/// Builder methods only record what to do. Nothing is read or decoded until a
-/// terminal method runs: [`to_vec`](Self::to_vec), [`to_file`](Self::to_file),
-/// or their async versions. Cloning is cheap, so one input can produce several outputs.
+/// Builder methods only record operations; nothing is read, decoded, or
+/// written until a terminal method such as [`to_vec`](Self::to_vec),
+/// [`to_file`](Self::to_file), [`metadata`](Self::metadata), or their
+/// `*_async` counterparts runs. Operations execute in call order, except
+/// [`auto_orient`](Self::auto_orient), which always runs first. Cloning is
+/// cheap, so one configured input can produce several outputs.
 ///
-/// ```no_run
+/// # Examples
+///
+/// ```
 /// use sharp_rs::{Fit, Sharp};
 ///
 /// # fn main() -> sharp_rs::Result<()> {
-/// Sharp::from_path("input.jpg")
-///     .auto_orient()
-///     .resize(800, 600)
-///     .fit(Fit::Inside)
-///     .to_file("output.webp")?;
+/// # let input_bytes: &[u8] = &[
+/// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+/// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+/// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+/// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+/// # ];
+/// let base = Sharp::from_bytes(input_bytes).auto_orient();
+/// let small = base.clone().resize(2, 2).fit(Fit::Inside).png().to_vec()?;
+/// let webp = base.resize_width(2).webp().to_vec()?;
+/// assert!(small.starts_with(b"\x89PNG"));
+/// assert_eq!(&webp[8..12], b"WEBP");
 /// # Ok(())
 /// # }
 /// ```
@@ -233,19 +264,43 @@ impl Sharp {
         }
     }
 
-    /// Reads the input from a file, which must be a regular file. The format is
-    /// worked out from its contents and not its name.
+    /// Creates a pipeline that reads from a regular file at `path`.
+    ///
+    /// The input format is detected from the file contents rather than its
+    /// extension. Non-regular files (such as named pipes) are rejected when the
+    /// pipeline executes.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sharp_rs::Sharp;
+    ///
+    /// # fn main() -> sharp_rs::Result<()> {
+    /// let info = Sharp::from_path("input.jpg").metadata()?;
+    /// println!("{}x{} {}", info.width, info.height, info.format);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn from_path(path: impl AsRef<Path>) -> Self {
         Self::new(Input::Path(path.as_ref().to_path_buf()))
     }
 
-    /// Reads the input from encoded image bytes.
+    /// Creates a pipeline from encoded image bytes in memory.
     ///
-    /// ```no_run
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::Sharp;
+    ///
     /// # fn main() -> sharp_rs::Result<()> {
-    /// # let upload: Vec<u8> = Vec::new();
-    /// let metadata = sharp_rs::Sharp::from_bytes(upload).metadata()?;
-    /// println!("{}x{} {}", metadata.width, metadata.height, metadata.format);
+    /// # let bytes: &[u8] = &[
+    /// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+    /// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+    /// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+    /// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    /// # ];
+    /// let metadata = Sharp::from_bytes(bytes).metadata()?;
+    /// assert_eq!((metadata.width, metadata.height), (4, 4));
     /// # Ok(())
     /// # }
     /// ```
@@ -259,21 +314,33 @@ impl Sharp {
         self
     }
 
-    /// Resizes to `width` x `height`, as decided by [`fit`](Self::fit).
+    /// Resizes the image to `width` by `height` pixels using the active [`Fit`] mode.
     ///
-    /// A pipeline has one resize, so calling this again replaces the earlier one, at
-    /// the new position in the pipeline. Decoding at a reduced size only happens when
-    /// the resize comes before any [`extract`](Self::extract).
+    /// A pipeline holds at most one resize, so calling this again replaces the
+    /// earlier resize at the new position in the pipeline. Reduced-size decoding
+    /// (shrink-on-load) applies only when the resize appears before any
+    /// [`extract`](Self::extract).
     ///
-    /// ```no_run
+    /// # Examples
+    ///
+    /// ```
     /// use sharp_rs::{Color, Fit, Sharp};
     ///
     /// # fn main() -> sharp_rs::Result<()> {
-    /// Sharp::from_path("input.jpg")
-    ///     .resize(800, 600)
+    /// # let bytes: &[u8] = &[
+    /// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+    /// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+    /// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+    /// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    /// # ];
+    /// let output = Sharp::from_bytes(bytes)
+    ///     .resize(8, 4)
     ///     .fit(Fit::Contain)
     ///     .background(Color::WHITE)
-    ///     .to_file("letterboxed.png")?;
+    ///     .png()
+    ///     .to_vec()?;
+    /// let meta = Sharp::from_bytes(output).metadata()?;
+    /// assert_eq!((meta.width, meta.height), (8, 4));
     /// # Ok(())
     /// # }
     /// ```
@@ -284,7 +351,7 @@ impl Sharp {
         })
     }
 
-    /// Resizes to `width`, keeping the aspect ratio.
+    /// Resizes the image to `width` pixels while preserving its aspect ratio.
     pub fn resize_width(self, width: u32) -> Self {
         self.set_resize(Resize {
             width: Some(width),
@@ -292,7 +359,7 @@ impl Sharp {
         })
     }
 
-    /// Resizes to `height`, keeping the aspect ratio.
+    /// Resizes the image to `height` pixels while preserving its aspect ratio.
     pub fn resize_height(self, height: u32) -> Self {
         self.set_resize(Resize {
             width: None,
@@ -300,28 +367,44 @@ impl Sharp {
         })
     }
 
-    /// Sets how the image fits the resize dimensions. The default is [`Fit::Cover`].
+    /// Sets how the image fits target resize dimensions, defaulting to [`Fit::Cover`].
     pub fn fit(mut self, fit: Fit) -> Self {
         self.fit = fit;
         self
     }
 
-    /// Sets the padding colour for [`Fit::Contain`]. The default is opaque black.
+    /// Sets the padding colour used by [`Fit::Contain`], defaulting to [`Color::BLACK`].
     pub fn background(mut self, color: Color) -> Self {
         self.background = color;
         self
     }
 
-    /// Never scales the image up, so the output can be smaller than the resize dimensions.
+    /// Prevents resizing from scaling the image larger than its original dimensions.
     pub fn without_enlargement(mut self) -> Self {
         self.without_enlargement = true;
         self
     }
 
-    /// Extracts a region of the image.
+    /// Crops a `width` by `height` region starting at `(left, top)` at this stage of the pipeline.
     ///
-    /// Operations run in the order they're called, so this crops the image as
-    /// it is at this point in the pipeline.
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::Sharp;
+    ///
+    /// # fn main() -> sharp_rs::Result<()> {
+    /// # let bytes: &[u8] = &[
+    /// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+    /// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+    /// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+    /// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    /// # ];
+    /// let cropped = Sharp::from_bytes(bytes).extract(1, 1, 2, 2).to_vec()?;
+    /// let meta = Sharp::from_bytes(cropped).metadata()?;
+    /// assert_eq!((meta.width, meta.height), (2, 2));
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn extract(mut self, left: u32, top: u32, width: u32, height: u32) -> Self {
         self.ops.push(Op::Extract {
             left,
@@ -332,145 +415,254 @@ impl Sharp {
         self
     }
 
-    /// Rotates the image clockwise.
+    /// Rotates the image clockwise by `angle` at this stage of the pipeline.
     ///
-    /// Operations run in the order they're called. This differs from Node's
-    /// `sharp`, where `flip` and `flop` always happen before rotation.
+    /// Operations run in call order, unlike Node's `sharp` where [`flip`](Self::flip)
+    /// and [`flop`](Self::flop) always run before rotation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::{Angle, Sharp};
+    ///
+    /// # fn main() -> sharp_rs::Result<()> {
+    /// # let bytes: &[u8] = &[
+    /// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+    /// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+    /// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+    /// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    /// # ];
+    /// let rotated = Sharp::from_bytes(bytes)
+    ///     .resize(4, 2)
+    ///     .rotate(Angle::D90)
+    ///     .to_vec()?;
+    /// let meta = Sharp::from_bytes(rotated).metadata()?;
+    /// assert_eq!((meta.width, meta.height), (2, 4));
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn rotate(mut self, angle: Angle) -> Self {
         self.ops.push(Op::Rotate(angle));
         self
     }
 
-    /// Mirrors the image vertically, so the top becomes the bottom.
+    /// Mirrors the image vertically (top to bottom) at this stage of the pipeline.
     pub fn flip(mut self) -> Self {
         self.ops.push(Op::Flip);
         self
     }
 
-    /// Mirrors the image horizontally, so the left becomes the right.
+    /// Mirrors the image horizontally (left to right) at this stage of the pipeline.
     pub fn flop(mut self) -> Self {
         self.ops.push(Op::Flop);
         self
     }
 
-    /// Rotates the image upright using its EXIF orientation tag.
+    /// Rotates and mirrors the image upright according to its EXIF orientation tag.
     ///
-    /// This always runs first, wherever it's called. Output images don't keep
-    /// metadata, so without it an image with an orientation tag will appear sideways.
+    /// This always runs before any other operation regardless of call position.
+    /// Output images strip metadata, so omitting this leaves oriented inputs
+    /// sideways.
     pub fn auto_orient(mut self) -> Self {
         self.auto_orient = true;
         self
     }
 
-    /// Sets the output format.
+    /// Sets the output encoding format explicitly.
     ///
-    /// Without one, [`to_file`](Self::to_file) uses the file extension and
-    /// [`to_vec`](Self::to_vec) keeps the input format.
+    /// When omitted, [`to_file`](Self::to_file) infers the format from the
+    /// destination extension and [`to_vec`](Self::to_vec) preserves the input
+    /// format if it is JPEG, PNG, WebP, or AVIF.
     pub fn format(mut self, format: Format) -> Self {
         self.format = Some(format);
         self
     }
 
-    /// Writes JPEG.
+    /// Encodes the output as JPEG.
     pub fn jpeg(self) -> Self {
         self.format(Format::Jpeg)
     }
 
-    /// Writes PNG.
+    /// Encodes the output as lossless PNG.
     pub fn png(self) -> Self {
         self.format(Format::Png)
     }
 
-    /// Writes WebP.
+    /// Encodes the output as WebP.
     pub fn webp(self) -> Self {
         self.format(Format::Webp)
     }
 
-    /// Writes AVIF.
+    /// Encodes the output as AVIF.
     pub fn avif(self) -> Self {
         self.format(Format::Avif)
     }
 
-    /// Sets the encoding quality from 1 to 100 for JPEG, WebP or AVIF.
+    /// Sets the encoder quality (`1..=100`) for JPEG, WebP, and AVIF outputs.
+    ///
+    /// Passing a quality when encoding PNG fails with
+    /// [`SharpError::InvalidArgument`] when the pipeline runs.
     pub fn quality(mut self, quality: u8) -> Self {
         self.quality = Some(quality);
         self
     }
 
-    /// Rejects inputs with more than this many pixels (width x height), checked
-    /// from the header before any pixels are decoded. This protects against
-    /// small files that decode to huge images.
+    /// Rejects inputs whose pixel count (`width * height`) exceeds `pixels`.
     ///
-    /// The default is 268,402,689, or 16383 x 16383. Inputs wider or taller than
-    /// 65535 are also rejected, however few pixels they have. Zero removes both
-    /// limits.
-    ///
-    /// The default allows an image to use over 1 GB while decoding, so services
-    /// accepting uploads should set a limit that suits them.
+    /// Checked from the image header before decoding pixels. The default is
+    /// `268_402_689` (`16383 * 16383`), and inputs wider or taller than
+    /// `65535` pixels are also rejected regardless of area. Passing `0` removes
+    /// both limits. Because the default permits over 1 GB of decoded pixel data,
+    /// services accepting untrusted uploads should configure a tighter limit.
     pub fn limit_input_pixels(mut self, pixels: u64) -> Self {
         self.limit_input_pixels = pixels;
         self
     }
 
-    /// Rejects inputs with more than this many channels, checked from the header.
-    /// TIFF can claim up to 10,000, which lets a 416 byte file use gigabytes,
-    /// whatever its size in pixels.
+    /// Rejects inputs with more than `channels` bands before decoding pixels.
     ///
-    /// The default is 5, enough for CMYK with alpha. Zero removes the limit.
+    /// Protects against malformed headers (such as TIFF claiming thousands of
+    /// channels) that trigger huge allocations. The default is `5` (enough for
+    /// CMYK with alpha); passing `0` removes the limit.
     pub fn limit_input_channels(mut self, channels: u32) -> Self {
         self.limit_input_channels = channels;
         self
     }
 
-    /// Rejects a resize that would produce more than this many pixels (width x
-    /// height), before doing the work. This stops a small image being turned into
-    /// a huge one.
+    /// Rejects resize operations whose output would exceed `pixels` pixels.
     ///
-    /// The default is 268,402,689, or 16383 x 16383. Zero removes the limit.
+    /// Checked before resizing runs, including padding added by
+    /// [`Fit::Contain`]. The default is `268_402_689` (`16383 * 16383`);
+    /// passing `0` removes the limit.
     pub fn limit_output_pixels(mut self, pixels: u64) -> Self {
         self.limit_output_pixels = pixels;
         self
     }
 
-    /// Sets how much damage in the input is tolerated. The default is
-    /// [`FailOn::Warning`]; use [`FailOn::None`] to salvage damaged photos.
+    /// Sets the decoding error threshold, defaulting to [`FailOn::Warning`].
     ///
-    /// Pixels are decoded as they're needed, so this error comes from running
-    /// the pipeline and not from [`metadata`](Self::metadata).
+    /// Use [`FailOn::None`] to salvage truncated or partially corrupt images.
+    /// Pixels are decoded lazily, so damage errors occur during
+    /// [`to_vec`](Self::to_vec) or [`to_file`](Self::to_file) rather than
+    /// [`metadata`](Self::metadata).
     pub fn fail_on(mut self, fail_on: FailOn) -> Self {
         self.fail_on = fail_on;
         self
     }
 
-    /// Accepts SVG input, which is rejected by default.
+    /// Enables SVG input, which is rejected by default.
     ///
-    /// **Only use this for SVG you trust.** A few kilobytes of SVG can crash the
-    /// whole process through deeply nested references, or tie up a thread for a
-    /// long time, and neither can be prevented from here. Don't enable it for
-    /// user uploads. SVG files also can't read local files or the network.
-    ///
-    /// SVG pipelines run one at a time, because libvips' SVG parser corrupts
-    /// memory if two threads hit a malformed file at once.
+    /// **Only call this for SVG you trust.** Small crafted SVGs can crash the
+    /// process via deeply nested references or stall a worker thread for
+    /// minutes, and neither can be prevented here. SVG pipelines are also
+    /// serialized under a global lock because `libvips`'s SVG parser is not
+    /// thread-safe on malformed input.
     pub fn allow_svg(mut self) -> Self {
         self.allow_svg = true;
         self
     }
 
-    /// Reads the input's header without decoding its pixels or running the pipeline.
+    /// Reads header metadata from the input without decoding pixels or running queued operations.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::Sharp;
+    ///
+    /// # fn main() -> sharp_rs::Result<()> {
+    /// # let bytes: &[u8] = &[
+    /// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+    /// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+    /// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+    /// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    /// # ];
+    /// let meta = Sharp::from_bytes(bytes).metadata()?;
+    /// assert_eq!(meta.format, "png");
+    /// assert_eq!((meta.width, meta.height, meta.channels), (4, 4, 3));
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// - [`SharpError::InvalidArgument`] if the input byte slice is empty, or
+    ///   if a file path is not a regular file, contains a NUL byte, or is not
+    ///   valid UTF-8 on non-Unix platforms.
+    /// - [`SharpError::Io`] if inspecting or opening the input file fails.
+    /// - [`SharpError::UnsupportedInput`] if the detected format is not
+    ///   supported or is SVG without [`allow_svg`](Self::allow_svg).
+    /// - [`SharpError::Vips`] if `libvips` fails to initialize or parse the
+    ///   image header.
     pub fn metadata(&self) -> Result<Metadata> {
         pipeline::metadata(self)
     }
 
-    /// Runs the pipeline and returns the encoded image.
+    /// Executes the pipeline and returns the encoded image bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::Sharp;
+    ///
+    /// # fn main() -> sharp_rs::Result<()> {
+    /// # let bytes: &[u8] = &[
+    /// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+    /// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+    /// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+    /// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    /// # ];
+    /// let jpeg = Sharp::from_bytes(bytes).resize_width(2).jpeg().to_vec()?;
+    /// assert!(jpeg.starts_with(&[0xff, 0xd8, 0xff]));
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// - [`SharpError::InvalidArgument`] if the pipeline configuration is invalid
+    ///   (more than 64 operations, zero dimensions, coordinates above `i32::MAX`,
+    ///   quality outside `1..=100`, quality set with PNG, an out-of-bounds
+    ///   [`extract`](Self::extract) region, an SVG scaled past 32,767 pixels, an
+    ///   input format such as GIF/TIFF/SVG without an explicit output format,
+    ///   empty input bytes, or an invalid input file path).
+    /// - [`SharpError::UnsupportedInput`] if the input format is not accepted.
+    /// - [`SharpError::InputDimensionsTooLarge`], [`SharpError::InputTooLarge`],
+    ///   [`SharpError::TooManyChannels`], or [`SharpError::OutputTooLarge`] if a
+    ///   configured limit is exceeded.
+    /// - [`SharpError::Io`] if opening the input file fails.
+    /// - [`SharpError::Vips`] if `libvips` fails to decode, transform, or encode
+    ///   the image.
     pub fn to_vec(self) -> Result<Vec<u8>> {
         pipeline::run(&self, None)
     }
 
-    /// Runs the pipeline and writes the encoded image to `path`.
+    /// Executes the pipeline and writes the encoded image atomically to `path`.
     ///
-    /// `path` may be the same file as the input. It's replaced in one step, so a
-    /// failure leaves any existing file untouched, unless the file is writable but
-    /// its directory isn't. It's then overwritten in place, without that guarantee.
+    /// `path` may point to the same file as the input. The destination is
+    /// replaced via a temporary file and rename so failures leave any existing
+    /// file untouched, unless the file is writable inside a read-only
+    /// directory, in which case it is overwritten in place.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sharp_rs::{Fit, Sharp};
+    ///
+    /// # fn main() -> sharp_rs::Result<()> {
+    /// Sharp::from_path("input.jpg")
+    ///     .resize(800, 600)
+    ///     .fit(Fit::Inside)
+    ///     .to_file("output.webp")?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns any error documented on [`to_vec`](Self::to_vec), as well as
+    /// [`SharpError::InvalidArgument`] if no output format was set and `path`
+    /// lacks a `.jpg`, `.jpeg`, `.png`, `.webp`, or `.avif` extension, or
+    /// [`SharpError::Io`] if writing or renaming the output file fails.
     pub fn to_file(self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
         let preferred = if self.format.is_none() {
@@ -552,26 +744,76 @@ fn format_from_extension(path: &Path) -> Result<Format> {
     }
 }
 
-/// Async versions of the terminal methods, for use inside a Tokio runtime.
+/// Async terminal methods for Tokio runtimes, gated behind the `tokio` feature.
 ///
-/// Image work runs on Tokio's blocking thread pool, so it doesn't stall async
-/// tasks. Requests beyond [`set_max_pipelines`](crate::set_max_pipelines) wait
-/// without using a thread. Dropping a waiting future cancels it, but work that
-/// has already started runs to completion.
+/// Work runs on Tokio's blocking thread pool so async tasks are never stalled.
+/// Callers beyond [`set_max_pipelines`](crate::set_max_pipelines) wait
+/// asynchronously without occupying a blocking thread. Dropping a queued future
+/// cancels it before execution begins, whereas work that has already started
+/// runs to completion.
 #[cfg(feature = "tokio")]
 impl Sharp {
-    /// See [`metadata`](Self::metadata).
+    /// Reads header metadata asynchronously on Tokio's blocking pool; see [`metadata`](Self::metadata).
+    ///
+    /// # Errors
+    ///
+    /// Returns any error documented on [`metadata`](Self::metadata), or
+    /// [`SharpError::TaskFailed`] if the blocking task panics or is cancelled.
     pub async fn metadata_async(&self) -> Result<Metadata> {
         let sharp = self.clone();
         run_blocking(move || sharp.metadata()).await
     }
 
-    /// See [`to_vec`](Self::to_vec).
+    /// Executes the pipeline asynchronously and returns the encoded bytes; see [`to_vec`](Self::to_vec).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::Sharp;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> sharp_rs::Result<()> {
+    /// # let bytes: &[u8] = &[
+    /// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+    /// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+    /// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+    /// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    /// # ];
+    /// let webp = Sharp::from_bytes(bytes).webp().to_vec_async().await?;
+    /// assert_eq!(&webp[8..12], b"WEBP");
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns any error documented on [`to_vec`](Self::to_vec), or
+    /// [`SharpError::TaskFailed`] if the blocking task panics or is cancelled.
     pub async fn to_vec_async(self) -> Result<Vec<u8>> {
         run_blocking(move || self.to_vec()).await
     }
 
-    /// See [`to_file`](Self::to_file).
+    /// Executes the pipeline asynchronously and writes atomically to `path`; see [`to_file`](Self::to_file).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use sharp_rs::Sharp;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> sharp_rs::Result<()> {
+    /// Sharp::from_path("input.jpg")
+    ///     .resize_width(800)
+    ///     .to_file_async("output.webp")
+    ///     .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns any error documented on [`to_file`](Self::to_file), or
+    /// [`SharpError::TaskFailed`] if the blocking task panics or is cancelled.
     pub async fn to_file_async(self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref().to_path_buf();
         run_blocking(move || self.to_file(path)).await

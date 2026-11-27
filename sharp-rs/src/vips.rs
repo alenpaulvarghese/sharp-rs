@@ -76,15 +76,30 @@ fn init() -> Result<()> {
     })
 }
 
-/// Sets how many threads libvips uses for each pipeline. Values below 1 are treated as 1.
+/// Sets the number of `libvips` worker threads used inside each pipeline.
 ///
-/// The default is 1 on Linux with glibc, where more threads fragment memory, and
-/// otherwise the number of CPU cores. The `VIPS_CONCURRENCY` environment variable
-/// changes the default.
+/// Values below `1` are clamped to `1`. The default is `1` on Linux with glibc
+/// (where additional threads increase allocator fragmentation) and the CPU core
+/// count elsewhere, unless overridden by the `VIPS_CONCURRENCY` environment
+/// variable.
 ///
-/// Most pipelines spend their time in the decoder and encoder, which this doesn't
-/// speed up. Large upscales and CMYK conversion do benefit, running two to three
-/// times faster with 4 threads, at the cost of more memory.
+/// Most pipelines spend their time in decoders and encoders, which this setting
+/// does not accelerate. Large upscales and CMYK conversions run faster with
+/// multiple threads at the cost of higher memory use.
+///
+/// # Examples
+///
+/// ```
+/// # fn main() -> sharp_rs::Result<()> {
+/// sharp_rs::set_concurrency(2)?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Returns [`SharpError::Vips`] if `libvips` fails to initialize or is older
+/// than version 8.15.
 pub fn set_concurrency(threads: usize) -> Result<()> {
     init()?;
     let threads = c_int::try_from(threads.max(1)).unwrap_or(c_int::MAX);

@@ -136,11 +136,18 @@ impl AsyncGate {
 pub(crate) static ASYNC_PIPELINES: LazyLock<AsyncGate> =
     LazyLock::new(|| AsyncGate::new(default_max_pipelines()));
 
-/// Sets how many pipelines may run at once across the process. Others wait
-/// their turn. The default is 4, or the number of CPU cores if that's lower.
+/// Sets the maximum number of pipelines that may run concurrently across the process.
 ///
-/// Peak memory grows with this limit, because each running pipeline holds its
-/// own decode and encode buffers. Values below 1 are treated as 1.
+/// Excess callers wait their turn without holding Tokio blocking threads when
+/// using the async API. The default is `4`, or the CPU core count if lower.
+/// Peak memory grows with this limit because each active pipeline holds its own
+/// decode and encode buffers. Values below `1` are clamped to `1`.
+///
+/// # Examples
+///
+/// ```
+/// sharp_rs::set_max_pipelines(2);
+/// ```
 pub fn set_max_pipelines(limit: usize) {
     let limit = limit.max(1);
 

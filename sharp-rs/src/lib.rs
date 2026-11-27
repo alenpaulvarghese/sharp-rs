@@ -1,48 +1,70 @@
 //! High-performance image processing powered by [libvips](https://www.libvips.org/),
 //! with an API modelled on Node's [`sharp`](https://sharp.pixelplumbing.com/).
 //!
-//! ```no_run
+//! # Examples
+//!
+//! ```
 //! use sharp_rs::{Fit, Sharp};
 //!
-//! # #[cfg(feature = "tokio")]
-//! # async fn example() -> sharp_rs::Result<()> {
-//! let bytes = Sharp::from_path("input.jpg")
+//! # fn main() -> sharp_rs::Result<()> {
+//! # let input_bytes: &[u8] = &[
+//! #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+//! #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+//! #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+//! #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+//! # ];
+//! let output = Sharp::from_bytes(input_bytes)
 //!     .auto_orient()
-//!     .resize(800, 600)
+//!     .resize(2, 2)
 //!     .fit(Fit::Cover)
 //!     .webp()
 //!     .quality(80)
-//!     .to_vec_async()
-//!     .await?;
+//!     .to_vec()?;
+//!
+//! assert_eq!(&output[8..12], b"WEBP");
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! Builder methods only record what to do, and nothing happens until a terminal
-//! method runs. Operations run in the order they're called. See [`Sharp`] for all of
-//! them, and `examples/` in the repository for complete programs.
+//! [`Sharp`] builder methods only record operations; nothing is read or decoded
+//! until a terminal method such as [`Sharp::to_vec`], [`Sharp::to_file`], or
+//! [`Sharp::metadata`] runs (or their `*_async` counterparts when the `tokio`
+//! feature is enabled). Operations run in the order they are called, except
+//! [`Sharp::auto_orient`], which always runs first. Output images are encoded as
+//! 8-bit sRGB with metadata stripped.
 //!
-//! # Processing uploads
+//! # Processing untrusted uploads
 //!
-//! The defaults are meant to be safe for untrusted input, but services should still
-//! lower [`limit_input_pixels`](Sharp::limit_input_pixels), as the default allows an
-//! image to use over 1 GB. SVG is rejected unless you call
-//! [`allow_svg`](Sharp::allow_svg), which isn't safe for untrusted input. Pipelines
-//! can't be cancelled once they've started. Treat the text of [`SharpError::Vips`]
-//! as something for your logs and not for clients.
+//! The defaults are chosen for untrusted input, though services accepting user
+//! uploads should still lower [`Sharp::limit_input_pixels`] because the
+//! default (`16383 * 16383`) permits decoders to allocate over 1 GB for large
+//! inputs. SVG input is rejected unless [`Sharp::allow_svg`] is called and
+//! should never be enabled for untrusted uploads.
+//!
+//! Only JPEG, PNG, WebP, AVIF/HEIF, GIF, and TIFF are accepted by default.
+//! Running pipelines cannot be cancelled or timed out once started. Treat the
+//! text in [`SharpError::Vips`] as diagnostic output for logs rather than
+//! client-facing messages, because `libvips` shares a single error buffer across
+//! the process.
 //!
 //! # Memory and concurrency
 //!
-//! At most [`set_max_pipelines`] images are processed at once, 4 by default, and this
-//! is the main control over peak memory. Put [`rotate`](Sharp::rotate),
-//! [`flip`](Sharp::flip) and [`auto_orient`](Sharp::auto_orient) after a resize where
-//! you can, because they hold the image in memory. [`set_concurrency`] sets the number
-//! of threads libvips uses per image.
+//! At most [`set_max_pipelines`] images are processed concurrently across the
+//! process (4 by default, or the CPU core count if lower), which is the primary
+//! control over peak memory. Call [`Sharp::rotate`], [`Sharp::flip`], and
+//! [`Sharp::auto_orient`] after resizing where possible, as random-access
+//! operations materialize the working image in memory. [`set_concurrency`]
+//! controls how many `libvips` worker threads each pipeline uses.
 //!
-//! # Features
+//! # Crate features and linking
 //!
-//! - `bundled` (default): uses a pinned prebuilt libvips, downloading it if needed.
-//! - `tokio` (default): adds the `*_async` terminal methods.
+//! - `bundled` (default): links against a checksum-pinned prebuilt `libvips`
+//!   downloaded at build time.
+//! - `tokio` (default): enables [`Sharp::metadata_async`],
+//!   [`Sharp::to_vec_async`], and [`Sharp::to_file_async`].
+//!
+//! When `bundled` is disabled or the target has no prebuilt, the build searches
+//! `LIBVIPS_DIR` and then `pkg-config` for `vips >= 8.15`.
 
 #![warn(missing_docs)]
 

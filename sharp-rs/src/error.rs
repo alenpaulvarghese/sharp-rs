@@ -1,74 +1,72 @@
+//! Error types returned by image pipelines.
+
 use std::fmt;
 use std::path::PathBuf;
 
-/// A specialized [`Result`](std::result::Result) for sharp-rs operations.
+/// A specialized [`Result`](std::result::Result) type for `sharp-rs` operations.
 pub type Result<T> = std::result::Result<T, SharpError>;
 
-/// Everything that can go wrong while running a pipeline.
+/// Errors returned when validating, decoding, transforming, or encoding an image.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SharpError {
-    /// A builder argument was rejected before any image work started.
+    /// A builder argument or output configuration was rejected before image work ran.
     InvalidArgument(String),
-    /// The input is in a format that isn't accepted. SVG is only accepted after
-    /// [`Sharp::allow_svg`](crate::Sharp::allow_svg).
+    /// The input format is not accepted; SVG requires [`Sharp::allow_svg`](crate::Sharp::allow_svg).
     UnsupportedInput {
-        /// The format's name, such as `svg`.
+        /// The detected format name, such as `svg` or `pdf`.
         format: String,
     },
-    /// libvips failed.
+    /// The underlying `libvips` engine reported a failure.
     Vips {
-        /// The operation that failed. This is always accurate. Pixels are computed
-        /// on demand, so `process` covers decoding, resizing and encoding.
+        /// The stage that failed, such as `init`, `open`, `load`, or `process`.
         operation: &'static str,
-        /// libvips' description of the problem, for your logs. libvips keeps one
-        /// error buffer per process, so when pipelines fail at the same moment this
-        /// can include another pipeline's text, or be missing its details. Don't
-        /// send it to clients, as it could describe another user's upload.
+        /// Diagnostic text from `libvips` for server logs, not end users.
+        ///
+        /// `libvips` shares one error buffer across the process, so concurrent
+        /// failures can omit details or include text from another pipeline.
         message: String,
     },
-    /// The input is wider or taller than any real image, which is how very small
-    /// files make decoders allocate gigabytes.
-    /// [`Sharp::limit_input_pixels`](crate::Sharp::limit_input_pixels)`(0)` allows it.
+    /// An input dimension exceeded the maximum allowed side length.
+    ///
+    /// [`Sharp::limit_input_pixels`](crate::Sharp::limit_input_pixels)`(0)` disables this check.
     InputDimensionsTooLarge {
-        /// The input's width in pixels.
+        /// The input width in pixels.
         width: u32,
-        /// The input's height in pixels.
+        /// The input height in pixels.
         height: u32,
-        /// The largest width or height allowed.
+        /// The largest side length allowed.
         limit: u32,
     },
-    /// The input has more channels than
-    /// [`Sharp::limit_input_channels`](crate::Sharp::limit_input_channels) allows.
+    /// The input contains more channels than [`Sharp::limit_input_channels`](crate::Sharp::limit_input_channels) allows.
     TooManyChannels {
-        /// The number of channels the input claims to have.
+        /// The number of channels reported in the input header.
         channels: u32,
-        /// The limit it exceeded.
+        /// The configured channel limit.
         limit: u32,
     },
-    /// The output would have more pixels than
-    /// [`Sharp::limit_output_pixels`](crate::Sharp::limit_output_pixels) allows.
+    /// A resize operation would produce more pixels than [`Sharp::limit_output_pixels`](crate::Sharp::limit_output_pixels) allows.
     OutputTooLarge {
-        /// The number of pixels the pipeline would produce.
+        /// The pixel count the pipeline would produce.
         pixels: u64,
-        /// The limit it exceeded.
+        /// The configured output pixel limit.
         limit: u64,
     },
-    /// The input has more pixels than [`Sharp::limit_input_pixels`](crate::Sharp::limit_input_pixels) allows.
+    /// The input pixel count exceeds [`Sharp::limit_input_pixels`](crate::Sharp::limit_input_pixels).
     InputTooLarge {
-        /// The input's width multiplied by its height.
+        /// The input width multiplied by its height.
         pixels: u64,
-        /// The limit it exceeded.
+        /// The configured input pixel limit.
         limit: u64,
     },
-    /// A file couldn't be read or written.
+    /// Reading an input file or writing an output file failed.
     Io {
-        /// The file involved.
+        /// The file path involved in the operation.
         path: PathBuf,
-        /// The underlying error.
+        /// The underlying I/O error.
         source: std::io::Error,
     },
-    /// The background task running an async terminal method panicked or was cancelled.
+    /// The Tokio blocking task running an async terminal method panicked or was cancelled.
     #[cfg(feature = "tokio")]
     TaskFailed(String),
 }
