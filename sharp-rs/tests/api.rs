@@ -1326,10 +1326,7 @@ mod metadata_keep {
 
     #[test]
     fn keep_metadata_preserves_or_clears_orientation() {
-        let oriented = fixture("orient-6.jpg");
-        if !oriented.exists() {
-            return;
-        }
+        let oriented = fixture("orientation-6.jpg");
         let kept = Sharp::from_path(&oriented)
             .keep_metadata()
             .jpeg()

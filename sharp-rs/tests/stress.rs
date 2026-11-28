@@ -15,7 +15,10 @@
 mod common;
 
 use common::{fixture, png_bomb, rgb_png, rgba_png, solid_png, temp_path};
-use sharp_rs::{set_concurrency, set_max_pipelines, Angle, Color, FailOn, Fit, Sharp, SharpError};
+use sharp_rs::{
+    set_concurrency, set_max_pipelines, Angle, BlendMode, Color, FailOn, Fit, Gravity, Overlay,
+    Sharp, SharpError,
+};
 use std::collections::{hash_map::DefaultHasher, BTreeMap};
 use std::ffi::{c_char, c_void, CStr};
 use std::hash::{Hash, Hasher};
@@ -577,6 +580,101 @@ fn every_path() -> Vec<Case> {
         "corrupt ICC metadata",
         false,
         with!(bad_icc; Sharp::from_bytes(bad_icc.clone()).metadata().map(|_| Vec::new())),
+    ));
+    cases.push(case(
+        "grayscale, blur, sharpen, negate (rgb)",
+        false,
+        with!(png; {
+            Sharp::from_bytes(png.clone())
+                .resize(80, 60)
+                .blur(1.5)
+                .sharpen(1.0)
+                .negate()
+                .grayscale()
+                .png()
+                .to_vec()
+        }),
+    ));
+    cases.push(case(
+        "blur, negate, grayscale (rgba premultiplied & band split)",
+        false,
+        with!(rgba; {
+            Sharp::from_bytes(rgba.clone())
+                .resize(80, 60)
+                .blur(1.5)
+                .negate()
+                .grayscale()
+                .png()
+                .to_vec()
+        }),
+    ));
+    cases.push(case(
+        "composite with gravity, blend, opacity",
+        false,
+        with!(png, rgba; {
+            let ov1 = Overlay::from_bytes(rgba.clone())
+                .gravity(Gravity::Southeast)
+                .opacity(0.5);
+            let ov2 = Overlay::from_bytes(png.clone())
+                .position(4, 4)
+                .blend(BlendMode::Multiply);
+            Sharp::from_bytes(png.clone())
+                .resize(100, 100)
+                .composite(ov1)
+                .composite(ov2)
+                .png()
+                .to_vec()
+        }),
+    ));
+    cases.push(case(
+        "composite svg onto svg",
+        false,
+        with!(svg; {
+            let ov = Overlay::from_bytes(svg.clone()).opacity(0.6);
+            Sharp::from_bytes(svg.clone())
+                .allow_svg()
+                .composite(ov)
+                .png()
+                .to_vec()
+        }),
+    ));
+    cases.push(case("keep_metadata and with_exif", false, || {
+        Sharp::from_path(fixture("orientation-6.jpg"))
+            .keep_metadata()
+            .with_exif("exif-ifd0-Copyright", "Copyright 2026")
+            .with_exif("ifd0-Artist", "Stress")
+            .jpeg()
+            .to_vec()
+    }));
+    cases.push(case(
+        "composite fails on truncated overlay",
+        true,
+        with!(png, truncated_png; {
+            Sharp::from_bytes(png.clone())
+                .composite(Overlay::from_bytes(truncated_png.clone()))
+                .png()
+                .to_vec()
+        }),
+    ));
+    cases.push(case(
+        "composite fails on svg overlay without allow_svg",
+        true,
+        with!(png, svg; {
+            Sharp::from_bytes(png.clone())
+                .composite(Overlay::from_bytes(svg.clone()))
+                .png()
+                .to_vec()
+        }),
+    ));
+    cases.push(case(
+        "composite fails on overlay bomb",
+        true,
+        with!(png; {
+            Sharp::from_bytes(png.clone())
+                .composite(Overlay::from_bytes(png_bomb(20_000, 20_000)))
+                .png()
+                .to_vec()
+        }),
     ));
 
     cases.push(case("missing file", true, || {
