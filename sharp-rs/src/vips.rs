@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Terminates the variable argument list of a libvips call.
 const END: *const c_char = null();
@@ -187,12 +187,80 @@ fn path_to_cstring(path: &Path) -> Result<CString> {
     })
 }
 
+struct CustomReadState {
+    reader: Box<dyn std::io::Read + Send>,
+    error: Option<std::io::Error>,
+}
+
+impl CustomReadState {
+    fn set_error(&mut self, error: std::io::Error) {
+        if self.error.is_none() {
+            self.error = Some(error);
+        }
+    }
+}
+
+unsafe extern "C" fn drop_custom_read_state(data: *mut c_void, _closure: *mut c_void) {
+    if !data.is_null() {
+        drop(Arc::from_raw(data as *const Mutex<CustomReadState>));
+    }
+}
+
+unsafe extern "C" fn custom_source_read(
+    _source: *mut VipsSourceCustom,
+    buffer: *mut c_void,
+    length: gint64,
+    user_data: *mut c_void,
+) -> gint64 {
+    if length <= 0 {
+        return 0;
+    }
+    if buffer.is_null() || user_data.is_null() {
+        return -1;
+    }
+    let state = &*(user_data as *const Mutex<CustomReadState>);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.error.is_some() {
+            return -1;
+        }
+        let Ok(len) = usize::try_from(length) else {
+            guard.set_error(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "read length exceeds usize",
+            ));
+            return -1;
+        };
+        let slice = std::slice::from_raw_parts_mut(buffer as *mut u8, len);
+        loop {
+            match guard.reader.read(slice) {
+                Ok(n) => return n as gint64,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    guard.set_error(err);
+                    return -1;
+                }
+            }
+        }
+    }));
+    match result {
+        Ok(n) => n,
+        Err(_) => {
+            let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.set_error(std::io::Error::other("input reader panicked"));
+            -1
+        }
+    }
+}
+
 /// Where an image's encoded bytes come from.
 ///
 /// Reading through a source treats the path as a plain file name, whereas
 /// `vips_image_new_from_file` would parse `photo[Q=1].jpg` as load options.
 pub(crate) struct Source {
     ptr: *mut VipsSource,
+    seekable: bool,
+    custom_state: Option<Arc<Mutex<CustomReadState>>>,
 }
 
 impl Drop for Source {
@@ -221,7 +289,11 @@ impl Source {
         if ptr.is_null() {
             return Err(vips_error("open"));
         }
-        Ok(Self { ptr })
+        Ok(Self {
+            ptr,
+            seekable: true,
+            custom_state: None,
+        })
     }
 
     /// Copies `bytes` into a blob libvips owns. Images and cached operations can
@@ -237,8 +309,67 @@ impl Source {
             if ptr.is_null() {
                 return Err(vips_error("open"));
             }
-            Ok(Self { ptr })
+            Ok(Self {
+                ptr,
+                seekable: true,
+                custom_state: None,
+            })
         }
+    }
+
+    /// Streams input bytes from an arbitrary `std::io::Read` via `VipsSourceCustom`.
+    ///
+    /// The callback state is reference-counted with `Arc` and freed by GLib's
+    /// `GClosureNotify` when the `VipsSourceCustom` is finalized, so it remains
+    /// valid even if a `VipsImage` holds an internal reference to the source.
+    pub(crate) fn from_reader(reader: Box<dyn std::io::Read + Send>) -> Result<Self> {
+        let state = Arc::new(Mutex::new(CustomReadState {
+            reader,
+            error: None,
+        }));
+        unsafe {
+            let custom = vips_source_custom_new();
+            if custom.is_null() {
+                return Err(vips_error("open"));
+            }
+            let read_cb: GCallback = std::mem::transmute::<
+                unsafe extern "C" fn(
+                    *mut VipsSourceCustom,
+                    *mut c_void,
+                    gint64,
+                    *mut c_void,
+                ) -> gint64,
+                GCallback,
+            >(custom_source_read);
+            let user_data = Arc::into_raw(Arc::clone(&state)) as *mut c_void;
+            g_signal_connect_data(
+                custom as *mut c_void,
+                c"read".as_ptr(),
+                read_cb,
+                user_data,
+                Some(drop_custom_read_state),
+                0,
+            );
+            Ok(Self {
+                ptr: custom as *mut VipsSource,
+                seekable: false,
+                custom_state: Some(state),
+            })
+        }
+    }
+
+    pub(crate) fn is_seekable(&self) -> bool {
+        self.seekable
+    }
+
+    pub(crate) fn take_io_error(&self) -> Option<std::io::Error> {
+        self.custom_state.as_ref().and_then(|state| {
+            state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .error
+                .take()
+        })
     }
 
     /// The name of the loader libvips would use, such as `jpegload_source`. This
@@ -248,6 +379,9 @@ impl Source {
         unsafe {
             let class = vips_foreign_find_load_source(self.ptr);
             if class.is_null() {
+                if let Some(error) = self.take_io_error() {
+                    return Err(SharpError::StreamIo(error));
+                }
                 return Err(vips_error("load"));
             }
             // The lookup gives a class name such as `VipsForeignLoadNsgifSource`,
@@ -286,6 +420,9 @@ impl Image {
     pub(crate) fn load(source: &Source, options: &CStr) -> Result<Self> {
         let ptr = unsafe { vips_image_new_from_source(source.ptr, options.as_ptr(), END) };
         if ptr.is_null() {
+            if let Some(error) = source.take_io_error() {
+                return Err(SharpError::StreamIo(error));
+            }
             return Err(vips_error("load"));
         }
         Ok(Self { ptr })
@@ -671,6 +808,169 @@ impl Image {
             let bytes = std::slice::from_raw_parts(buffer as *const u8, length).to_vec();
             g_free(buffer);
             Ok(bytes)
+        }
+    }
+
+    /// Encodes to a libvips save string such as `.jpg[Q=80]` and streams the
+    /// encoded bytes directly into `writer` via `VipsTargetCustom`.
+    pub(crate) fn encode_to_writer(
+        &self,
+        save_string: &CStr,
+        writer: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        let mut state = Box::new(CustomWriteState {
+            writer,
+            error: None,
+        });
+        let state_ptr = (&mut *state) as *mut CustomWriteState<'_> as *mut c_void;
+        let target = Target::new_custom(state_ptr)?;
+        let status = unsafe {
+            vips_image_write_to_target(
+                self.ptr,
+                save_string.as_ptr(),
+                target.ptr as *mut VipsTarget,
+                END,
+            )
+        };
+        // Release the VipsTargetCustom before inspecting or dropping `state`
+        // so libvips can never invoke callbacks after `state` is freed.
+        drop(target);
+
+        if let Some(error) = state.error.take() {
+            return Err(SharpError::StreamIo(error));
+        }
+        if status != 0 {
+            return Err(vips_error("process"));
+        }
+        Ok(())
+    }
+}
+
+struct CustomWriteState<'a> {
+    writer: &'a mut dyn std::io::Write,
+    error: Option<std::io::Error>,
+}
+
+impl CustomWriteState<'_> {
+    fn set_error(&mut self, error: std::io::Error) {
+        if self.error.is_none() {
+            self.error = Some(error);
+        }
+    }
+}
+
+unsafe extern "C" fn custom_target_write(
+    _target: *mut VipsTargetCustom,
+    data: *const c_void,
+    length: gint64,
+    user_data: *mut c_void,
+) -> gint64 {
+    if length <= 0 {
+        return 0;
+    }
+    if data.is_null() || user_data.is_null() {
+        return -1;
+    }
+    let state = &mut *(user_data as *mut CustomWriteState<'_>);
+    if state.error.is_some() {
+        return -1;
+    }
+    let Ok(len) = usize::try_from(length) else {
+        state.set_error(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "write length exceeds usize",
+        ));
+        return -1;
+    };
+    let slice = std::slice::from_raw_parts(data as *const u8, len);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        state.writer.write_all(slice)
+    }));
+    match result {
+        Ok(Ok(())) => length,
+        Ok(Err(err)) => {
+            state.set_error(err);
+            -1
+        }
+        Err(_) => {
+            state.set_error(std::io::Error::other("output writer panicked"));
+            -1
+        }
+    }
+}
+
+unsafe extern "C" fn custom_target_end(
+    _target: *mut VipsTargetCustom,
+    user_data: *mut c_void,
+) -> c_int {
+    if user_data.is_null() {
+        return -1;
+    }
+    let state = &mut *(user_data as *mut CustomWriteState<'_>);
+    if state.error.is_some() {
+        return -1;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| state.writer.flush()));
+    match result {
+        Ok(Ok(())) => 0,
+        Ok(Err(err)) => {
+            state.set_error(err);
+            -1
+        }
+        Err(_) => {
+            state.set_error(std::io::Error::other("output writer panicked on flush"));
+            -1
+        }
+    }
+}
+
+struct Target {
+    ptr: *mut VipsTargetCustom,
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        unsafe { g_object_unref(self.ptr as *mut c_void) };
+    }
+}
+
+impl Target {
+    fn new_custom(state_ptr: *mut c_void) -> Result<Self> {
+        unsafe {
+            let ptr = vips_target_custom_new();
+            if ptr.is_null() {
+                return Err(vips_error("process"));
+            }
+            let write_cb: GCallback = std::mem::transmute::<
+                unsafe extern "C" fn(
+                    *mut VipsTargetCustom,
+                    *const c_void,
+                    gint64,
+                    *mut c_void,
+                ) -> gint64,
+                GCallback,
+            >(custom_target_write);
+            g_signal_connect_data(
+                ptr as *mut c_void,
+                c"write".as_ptr(),
+                write_cb,
+                state_ptr,
+                None,
+                0,
+            );
+            let end_cb: GCallback = std::mem::transmute::<
+                unsafe extern "C" fn(*mut VipsTargetCustom, *mut c_void) -> c_int,
+                GCallback,
+            >(custom_target_end);
+            g_signal_connect_data(
+                ptr as *mut c_void,
+                c"end".as_ptr(),
+                end_cb,
+                state_ptr,
+                None,
+                0,
+            );
+            Ok(Self { ptr })
         }
     }
 }

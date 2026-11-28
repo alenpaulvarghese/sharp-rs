@@ -4,12 +4,20 @@
 pub type gchar = ::std::os::raw::c_char;
 /// C `int` type used by GLib (`gint`).
 pub type gint = ::std::os::raw::c_int;
+/// 64-bit signed integer type used by GLib (`gint64`).
+pub type gint64 = i64;
 /// GLib boolean (`0` for false, non-zero for true).
 pub type gboolean = gint;
 /// GLib double-precision floating-point type (`gdouble`).
 pub type gdouble = f64;
 /// GLib runtime type identifier (`GType`).
 pub type GType = usize;
+/// Generic GLib signal callback function pointer (`GCallback`).
+pub type GCallback = unsafe extern "C" fn();
+/// Destructor callback invoked by GLib when a signal closure's user data is released (`GClosureNotify`).
+pub type GClosureNotify = Option<
+    unsafe extern "C" fn(data: *mut ::std::os::raw::c_void, closure: *mut ::std::os::raw::c_void),
+>;
 
 /// Opaque GLib/libvips image structure.
 #[repr(C)]
@@ -26,6 +34,30 @@ pub struct _VipsSource {
 }
 /// Opaque `VipsSource` handle.
 pub type VipsSource = _VipsSource;
+
+/// Opaque custom callback-driven libvips input source structure (`VipsSource` subclass).
+#[repr(C)]
+pub struct _VipsSourceCustom {
+    _unused: [u8; 0],
+}
+/// Opaque `VipsSourceCustom` handle.
+pub type VipsSourceCustom = _VipsSourceCustom;
+
+/// Opaque libvips output target structure.
+#[repr(C)]
+pub struct _VipsTarget {
+    _unused: [u8; 0],
+}
+/// Opaque `VipsTarget` handle.
+pub type VipsTarget = _VipsTarget;
+
+/// Opaque custom callback-driven libvips output target structure (`VipsTarget` subclass).
+#[repr(C)]
+pub struct _VipsTargetCustom {
+    _unused: [u8; 0],
+}
+/// Opaque `VipsTargetCustom` handle.
+pub type VipsTargetCustom = _VipsTargetCustom;
 
 /// Opaque reference-counted libvips memory area structure.
 #[repr(C)]
@@ -289,6 +321,36 @@ extern "C" {
     /// `blob` must be a valid [`VipsBlob`] pointer and `libvips` must be initialized.
     pub fn vips_source_new_from_blob(blob: *mut VipsBlob) -> *mut VipsSource;
 
+    /// Creates a new custom callback-driven [`VipsSourceCustom`] input source.
+    ///
+    /// # Safety
+    ///
+    /// `libvips` must be initialized, and the returned object must be released with [`g_object_unref`].
+    pub fn vips_source_custom_new() -> *mut VipsSourceCustom;
+
+    /// Creates a new custom callback-driven [`VipsTargetCustom`] output target.
+    ///
+    /// # Safety
+    ///
+    /// `libvips` must be initialized, and the returned object must be released with [`g_object_unref`].
+    pub fn vips_target_custom_new() -> *mut VipsTargetCustom;
+
+    /// Connects a GLib signal handler `c_handler` to `detailed_signal` on `instance`.
+    ///
+    /// # Safety
+    ///
+    /// `instance` must be a valid `GObject` pointer, `detailed_signal` must be a NUL-terminated C string,
+    /// `c_handler` must match the signal's C ABI signature, and `data` must remain valid until `destroy_data`
+    /// is called or `instance` is finalized.
+    pub fn g_signal_connect_data(
+        instance: *mut ::std::os::raw::c_void,
+        detailed_signal: *const ::std::os::raw::c_char,
+        c_handler: GCallback,
+        data: *mut ::std::os::raw::c_void,
+        destroy_data: GClosureNotify,
+        connect_flags: ::std::os::raw::c_int,
+    ) -> ::std::os::raw::c_ulong;
+
     /// Opens a [`VipsImage`] from `source` using `option_string` and optional variadic properties.
     ///
     /// # Safety
@@ -334,6 +396,18 @@ extern "C" {
         suffix: *const ::std::os::raw::c_char,
         out_buffer: *mut *mut ::std::os::raw::c_void,
         out_len: *mut usize,
+        ...
+    ) -> ::std::os::raw::c_int;
+
+    /// Encodes `in_` according to `suffix` and streams the bytes directly to `target`.
+    ///
+    /// # Safety
+    ///
+    /// `in_` and `target` must be valid pointers, `suffix` must be NUL-terminated, and the variadic argument list must end with a null pointer.
+    pub fn vips_image_write_to_target(
+        in_: *mut VipsImage,
+        suffix: *const ::std::os::raw::c_char,
+        target: *mut VipsTarget,
         ...
     ) -> ::std::os::raw::c_int;
 

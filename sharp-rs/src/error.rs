@@ -66,6 +66,8 @@ pub enum SharpError {
         /// The underlying I/O error.
         source: std::io::Error,
     },
+    /// Reading from a custom input stream or writing to a custom output stream failed.
+    StreamIo(std::io::Error),
     /// The Tokio blocking task running an async terminal method panicked or was cancelled.
     #[cfg(feature = "tokio")]
     TaskFailed(String),
@@ -112,6 +114,7 @@ impl fmt::Display for SharpError {
                 )
             }
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            Self::StreamIo(source) => write!(f, "stream I/O error: {source}"),
             #[cfg(feature = "tokio")]
             Self::TaskFailed(message) => write!(f, "background task failed: {message}"),
         }
@@ -121,7 +124,7 @@ impl fmt::Display for SharpError {
 impl std::error::Error for SharpError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io { source, .. } => Some(source),
+            Self::Io { source, .. } | Self::StreamIo(source) => Some(source),
             _ => None,
         }
     }

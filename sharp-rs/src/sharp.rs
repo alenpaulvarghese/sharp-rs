@@ -14,10 +14,10 @@ use sharp_rs_sys::{
     VIPS_BLEND_MODE_XOR,
 };
 use std::fmt;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Matches Node `sharp`'s default input limit (`16383 * 16383` pixels) so
 /// decompression bombs are rejected from header dimensions alone.
@@ -368,6 +368,7 @@ impl Overlay {
 pub(crate) enum Input {
     Path(PathBuf),
     Bytes(Arc<Vec<u8>>),
+    Reader(Arc<Mutex<Option<Box<dyn Read + Send>>>>),
 }
 
 impl fmt::Debug for Input {
@@ -375,6 +376,7 @@ impl fmt::Debug for Input {
         match self {
             Self::Path(path) => f.debug_tuple("Path").field(path).finish(),
             Self::Bytes(bytes) => write!(f, "Bytes({} bytes)", bytes.len()),
+            Self::Reader(_) => f.write_str("Reader(..)"),
         }
     }
 }
@@ -516,6 +518,35 @@ impl Sharp {
     /// ```
     pub fn from_bytes(bytes: impl Into<Vec<u8>>) -> Self {
         Self::new(Input::Bytes(Arc::new(bytes.into())))
+    }
+
+    /// Creates a pipeline that streams encoded input bytes from `reader`.
+    ///
+    /// Bytes are pulled on demand through `libvips`'s custom source interface
+    /// without buffering the entire input up front. Because a [`Read`] stream
+    /// cannot be replayed, executing a reader-backed pipeline (or a clone of
+    /// it) a second time returns [`SharpError::InvalidArgument`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::Sharp;
+    /// use std::io::Cursor;
+    ///
+    /// # fn main() -> sharp_rs::Result<()> {
+    /// # let bytes: Vec<u8> = vec![
+    /// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+    /// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+    /// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+    /// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    /// # ];
+    /// let meta = Sharp::from_reader(Cursor::new(bytes)).metadata()?;
+    /// assert_eq!((meta.width, meta.height), (4, 4));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn from_reader(reader: impl Read + Send + 'static) -> Self {
+        Self::new(Input::Reader(Arc::new(Mutex::new(Some(Box::new(reader))))))
     }
 
     fn set_resize(mut self, resize: Resize) -> Self {
@@ -931,6 +962,40 @@ impl Sharp {
         pipeline::run(&self, None)
     }
 
+    /// Executes the pipeline and streams the encoded image directly into `writer`.
+    ///
+    /// Encoded chunks are pushed to `writer` through `libvips`'s custom target
+    /// interface without buffering the entire output in memory, and `writer` is
+    /// flushed when encoding finishes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::Sharp;
+    ///
+    /// # fn main() -> sharp_rs::Result<()> {
+    /// # let bytes: &[u8] = &[
+    /// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+    /// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+    /// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+    /// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    /// # ];
+    /// let mut out = Vec::new();
+    /// Sharp::from_bytes(bytes).resize_width(2).jpeg().to_writer(&mut out)?;
+    /// assert!(out.starts_with(&[0xff, 0xd8, 0xff]));
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns any error documented on [`to_vec`](Self::to_vec), as well as
+    /// [`SharpError::StreamIo`] if reading from a custom input stream or
+    /// writing/flushing `writer` fails.
+    pub fn to_writer(self, mut writer: impl Write) -> Result<()> {
+        pipeline::run_to_writer(&self, None, &mut writer)
+    }
+
     /// Executes the pipeline and writes the encoded image atomically to `path`.
     ///
     /// `path` may point to the same file as the input. The destination is
@@ -1048,6 +1113,41 @@ fn format_from_extension(path: &Path) -> Result<Format> {
 /// runs to completion.
 #[cfg(feature = "tokio")]
 impl Sharp {
+    /// Creates a pipeline that streams encoded input bytes from an async `reader`.
+    ///
+    /// Reads are bridged onto the active Tokio runtime when executed from an
+    /// async terminal method such as [`to_vec_async`](Self::to_vec_async),
+    /// [`to_async_writer`](Self::to_async_writer), or
+    /// [`metadata_async`](Self::metadata_async). As with
+    /// [`from_reader`](Self::from_reader), a reader-backed pipeline can only be
+    /// executed once.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::Sharp;
+    /// use std::io::Cursor;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> sharp_rs::Result<()> {
+    /// # let bytes: Vec<u8> = vec![
+    /// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+    /// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+    /// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+    /// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    /// # ];
+    /// let meta = Sharp::from_async_reader(Cursor::new(bytes))
+    ///     .metadata_async()
+    ///     .await?;
+    /// assert_eq!((meta.width, meta.height), (4, 4));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn from_async_reader(reader: impl tokio::io::AsyncRead + Unpin + Send + 'static) -> Self {
+        let handle = tokio::runtime::Handle::try_current().ok();
+        Self::from_reader(AsyncReadBridge { reader, handle })
+    }
+
     /// Reads header metadata asynchronously on Tokio's blocking pool; see [`metadata`](Self::metadata).
     ///
     /// # Errors
@@ -1112,6 +1212,107 @@ impl Sharp {
     pub async fn to_file_async(self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref().to_path_buf();
         run_blocking(move || self.to_file(path)).await
+    }
+
+    /// Executes the pipeline asynchronously and streams the encoded image directly into `writer`.
+    ///
+    /// Writes are bridged onto the active Tokio runtime from Tokio's blocking
+    /// thread pool without buffering the entire encoded output in memory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::Sharp;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> sharp_rs::Result<()> {
+    /// # let bytes: &[u8] = &[
+    /// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+    /// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+    /// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+    /// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    /// # ];
+    /// let out: Vec<u8> = Vec::new();
+    /// Sharp::from_bytes(bytes).png().to_async_writer(out).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns any error documented on [`to_writer`](Self::to_writer), or
+    /// [`SharpError::TaskFailed`] if the blocking task panics or is cancelled.
+    pub async fn to_async_writer(
+        self,
+        writer: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
+    ) -> Result<()> {
+        let handle = tokio::runtime::Handle::current();
+        run_blocking(move || {
+            let mut bridge = AsyncWriteBridge { writer, handle };
+            self.to_writer(&mut bridge)?;
+            bridge.shutdown().map_err(SharpError::StreamIo)
+        })
+        .await
+    }
+}
+
+#[cfg(feature = "tokio")]
+struct AsyncReadBridge<R> {
+    reader: R,
+    handle: Option<tokio::runtime::Handle>,
+}
+
+#[cfg(feature = "tokio")]
+impl<R: tokio::io::AsyncRead + Unpin> Read for AsyncReadBridge<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let handle = match self.handle.as_ref() {
+            Some(handle) => handle.clone(),
+            None => tokio::runtime::Handle::try_current().map_err(|_| {
+                std::io::Error::other(
+                    "from_async_reader requires an active Tokio runtime; use an async terminal method",
+                )
+            })?,
+        };
+        handle.block_on(std::future::poll_fn(|cx| {
+            let mut read_buf = tokio::io::ReadBuf::new(buf);
+            match std::pin::Pin::new(&mut self.reader).poll_read(cx, &mut read_buf) {
+                std::task::Poll::Ready(Ok(())) => {
+                    std::task::Poll::Ready(Ok(read_buf.filled().len()))
+                }
+                std::task::Poll::Ready(Err(err)) => std::task::Poll::Ready(Err(err)),
+                std::task::Poll::Pending => std::task::Poll::Pending,
+            }
+        }))
+    }
+}
+
+#[cfg(feature = "tokio")]
+struct AsyncWriteBridge<W> {
+    writer: W,
+    handle: tokio::runtime::Handle,
+}
+
+#[cfg(feature = "tokio")]
+impl<W: tokio::io::AsyncWrite + Unpin> AsyncWriteBridge<W> {
+    fn shutdown(&mut self) -> std::io::Result<()> {
+        self.handle.block_on(std::future::poll_fn(|cx| {
+            std::pin::Pin::new(&mut self.writer).poll_shutdown(cx)
+        }))
+    }
+}
+
+#[cfg(feature = "tokio")]
+impl<W: tokio::io::AsyncWrite + Unpin> Write for AsyncWriteBridge<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.handle.block_on(std::future::poll_fn(|cx| {
+            std::pin::Pin::new(&mut self.writer).poll_write(cx, buf)
+        }))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.handle.block_on(std::future::poll_fn(|cx| {
+            std::pin::Pin::new(&mut self.writer).poll_flush(cx)
+        }))
     }
 }
 

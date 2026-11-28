@@ -27,9 +27,10 @@
 //! ```
 //!
 //! [`Sharp`] builder methods only record operations; nothing is read or decoded
-//! until a terminal method such as [`Sharp::to_vec`], [`Sharp::to_file`], or
-//! [`Sharp::metadata`] runs (or their `*_async` counterparts when the `tokio`
-//! feature is enabled). Operations run in the order they are called, except
+//! until a terminal method such as [`Sharp::to_vec`], [`Sharp::to_file`],
+//! [`Sharp::to_writer`], or [`Sharp::metadata`] runs (or their `*_async` /
+//! [`Sharp::to_async_writer`] counterparts when the `tokio` feature is
+//! enabled). Operations run in the order they are called, except
 //! [`Sharp::auto_orient`], which always runs first. Output images are encoded as
 //! 8-bit sRGB with metadata stripped.
 //!
@@ -60,8 +61,9 @@
 //!
 //! - `bundled` (default): links against a checksum-pinned prebuilt `libvips`
 //!   downloaded at build time.
-//! - `tokio` (default): enables [`Sharp::metadata_async`],
-//!   [`Sharp::to_vec_async`], and [`Sharp::to_file_async`].
+//! - `tokio` (default): enables [`Sharp::from_async_reader`],
+//!   [`Sharp::metadata_async`], [`Sharp::to_vec_async`],
+//!   [`Sharp::to_file_async`], and [`Sharp::to_async_writer`].
 //!
 //! When `bundled` is disabled or the target has no prebuilt, the build searches
 //! `LIBVIPS_DIR` and then `pkg-config` for `vips >= 8.15`.

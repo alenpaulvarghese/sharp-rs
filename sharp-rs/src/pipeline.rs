@@ -6,7 +6,7 @@ use crate::limits::acquire_pipeline;
 use crate::sharp::{Angle, Color, Fit, Format, Input, Op, Overlay, Resize, Sharp};
 use crate::vips::{clear_errors, release_freed_memory, with_vips, Image, Source};
 use crate::Metadata;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Sequential access decodes pixels top to bottom as they're needed, rather than
@@ -40,64 +40,99 @@ impl Stream {
 /// Runs the pipeline. `preferred` is the format to use if the builder didn't
 /// set one; with neither, the image is re-encoded in its input format.
 pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
+    run_with_encoder(sharp, preferred, |image, save_string| {
+        image.encode(save_string)
+    })
+}
+
+/// Runs the pipeline and streams encoded bytes directly into `writer`.
+pub(crate) fn run_to_writer(
+    sharp: &Sharp,
+    preferred: Option<Format>,
+    writer: &mut dyn std::io::Write,
+) -> Result<()> {
+    run_with_encoder(sharp, preferred, |image, save_string| {
+        image.encode_to_writer(save_string, writer)
+    })
+}
+
+fn run_with_encoder<T>(
+    sharp: &Sharp,
+    preferred: Option<Format>,
+    encode: impl FnOnce(&Image, &CStr) -> Result<T>,
+) -> Result<T> {
     validate(sharp)?;
     let _permit = acquire_pipeline();
     let output = with_vips(|| {
         let Opened { source, _svg_lock } = open(sharp)?;
-        let base_options = load_options(sharp);
-        let input = Image::load(
-            &source,
-            &CString::new(base_options.as_str()).expect("no NUL bytes"),
-        )?;
-        check_input_limits(&input, sharp)?;
-        let format = match sharp.format.or(preferred) {
-            Some(format) => format,
-            None => input_format(&input)?,
-        };
-        let save_string = save_string(format, sharp.quality, sharp)?;
-        let exif_entries = prepare_exif(&sharp.exif)?;
-        let base_has_svg_lock = _svg_lock.is_some();
+        let result = (|| {
+            let base_options = load_options(sharp);
+            let input = Image::load(
+                &source,
+                &CString::new(base_options.as_str()).expect("no NUL bytes"),
+            )?;
+            check_input_limits(&input, sharp)?;
+            let format = match sharp.format.or(preferred) {
+                Some(format) => format,
+                None => input_format(&input)?,
+            };
+            let save_string = save_string(format, sharp.quality, sharp)?;
+            let exif_entries = prepare_exif(&sharp.exif)?;
+            let base_has_svg_lock = _svg_lock.is_some();
 
-        let orientation = input
-            .orientation()
-            .filter(|_| sharp.auto_orient)
-            .filter(|o| *o > 1);
-        let input = match shrink_on_load_option(&input, orientation, sharp)? {
-            Some(shrink) => {
-                let options = format!("{base_options},{shrink}");
-                let reloaded = Image::load(&source, &CString::new(options).expect("no NUL bytes"))?;
-                // SVG is rendered at the new scale, which can make it larger.
-                check_input_limits(&reloaded, sharp)?;
-                reloaded
+            let orientation = input
+                .orientation()
+                .filter(|_| sharp.auto_orient)
+                .filter(|o| *o > 1);
+            // Non-seekable streams (VipsSourceCustom) cannot be rewound for a
+            // second Image::load; libvips buffers the header for format detection
+            // plus the first load, so skip the shrink-on-load reload here.
+            let input = if source.is_seekable() {
+                match shrink_on_load_option(&input, orientation, sharp)? {
+                    Some(shrink) => {
+                        let options = format!("{base_options},{shrink}");
+                        let reloaded =
+                            Image::load(&source, &CString::new(options).expect("no NUL bytes"))?;
+                        // SVG is rendered at the new scale, which can make it larger.
+                        check_input_limits(&reloaded, sharp)?;
+                        reloaded
+                    }
+                    None => input,
+                }
+            } else {
+                input
+            };
+
+            let mut stream = Stream {
+                image: input,
+                sequential: true,
+                keep_grayscale: false,
+            };
+            if orientation.is_some() {
+                stream.prepare_random_access()?;
+                stream.image = stream.image.auto_orient()?;
             }
-            None => input,
-        };
-
-        let mut stream = Stream {
-            image: input,
-            sequential: true,
-            keep_grayscale: false,
-        };
-        if orientation.is_some() {
-            stream.prepare_random_access()?;
-            stream.image = stream.image.auto_orient()?;
+            stream.image = to_working_colourspace(stream.image)?;
+            for op in &sharp.ops {
+                stream = apply(stream, op, sharp, base_has_svg_lock)?;
+            }
+            // A local rather than a temporary, because temporaries in a block's final
+            // expression outlive its locals, and this must be released before the SVG lock.
+            let mut image = if stream.keep_grayscale {
+                stream.image
+            } else {
+                stream.image.into_srgb()?
+            };
+            if !sharp.keep_metadata || sharp.auto_orient {
+                image = image.without_orientation()?;
+            }
+            let image = image.with_string_metadata(&exif_entries)?;
+            encode(&image, &save_string)
+        })();
+        if let Some(error) = source.take_io_error() {
+            return Err(SharpError::StreamIo(error));
         }
-        stream.image = to_working_colourspace(stream.image)?;
-        for op in &sharp.ops {
-            stream = apply(stream, op, sharp, base_has_svg_lock)?;
-        }
-        // A local rather than a temporary, because temporaries in a block's final
-        // expression outlive its locals, and this must be released before the SVG lock.
-        let mut image = if stream.keep_grayscale {
-            stream.image
-        } else {
-            stream.image.into_srgb()?
-        };
-        if !sharp.keep_metadata || sharp.auto_orient {
-            image = image.without_orientation()?;
-        }
-        let image = image.with_string_metadata(&exif_entries)?;
-        image.encode(&save_string)
+        result
     });
     if output.is_ok() {
         clear_errors();
@@ -109,21 +144,27 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
 pub(crate) fn metadata(sharp: &Sharp) -> Result<Metadata> {
     with_vips(|| {
         let Opened { source, _svg_lock } = open(sharp)?;
-        let image = Image::load(&source, c"")?;
-        Ok(Metadata {
-            format: image
-                .loader()
-                .as_deref()
-                .map(format_name)
-                .unwrap_or_default()
-                .to_string(),
-            width: image.width() as u32,
-            height: image.height() as u32,
-            channels: image.bands() as u32,
-            has_alpha: image.has_alpha(),
-            orientation: image.orientation(),
-            pages: image.pages() as u32,
-        })
+        let result = (|| {
+            let image = Image::load(&source, c"")?;
+            Ok(Metadata {
+                format: image
+                    .loader()
+                    .as_deref()
+                    .map(format_name)
+                    .unwrap_or_default()
+                    .to_string(),
+                width: image.width() as u32,
+                height: image.height() as u32,
+                channels: image.bands() as u32,
+                has_alpha: image.has_alpha(),
+                orientation: image.orientation(),
+                pages: image.pages() as u32,
+            })
+        })();
+        if let Some(error) = source.take_io_error() {
+            return Err(SharpError::StreamIo(error));
+        }
+        result
     })
 }
 
@@ -211,6 +252,19 @@ fn open_input(input: &Input, allow_svg: bool, svg_locked: bool) -> Result<Opened
             ));
         }
         Input::Bytes(bytes) => Source::from_bytes(bytes)?,
+        Input::Reader(reader) => {
+            let reader = reader
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .ok_or_else(|| {
+                    SharpError::InvalidArgument(
+                        "input reader has already been consumed; a reader-backed pipeline can only be executed once"
+                            .to_string(),
+                    )
+                })?;
+            Source::from_reader(reader)?
+        }
     };
 
     let loader = source.loader()?;
