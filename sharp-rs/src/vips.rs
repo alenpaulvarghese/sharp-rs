@@ -944,6 +944,11 @@ impl Image {
                 }
                 return Err(vips_error("process"));
             }
+            if let Some(reason) = cancel.and_then(CancelToken::reason) {
+                g_free(buffer);
+                clear_errors();
+                return Err(reason.into_error());
+            }
             let bytes = std::slice::from_raw_parts(buffer as *const u8, length).to_vec();
             g_free(buffer);
             Ok(bytes)
@@ -983,11 +988,11 @@ impl Image {
         if let Some(error) = state.error.take() {
             return Err(SharpError::StreamIo(error));
         }
+        if let Some(reason) = cancel.and_then(CancelToken::reason) {
+            clear_errors();
+            return Err(reason.into_error());
+        }
         if status != 0 {
-            if let Some(reason) = cancel.and_then(CancelToken::reason) {
-                clear_errors();
-                return Err(reason.into_error());
-            }
             return Err(vips_error("process"));
         }
         Ok(())

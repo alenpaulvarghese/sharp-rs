@@ -1656,17 +1656,7 @@ isolated! {
     /// leaves libvips' error buffer empty, and leaks zero libvips objects or pixel buffers.
     fn timeout_aborts_slow_pipeline_quickly_without_leaks() {
         set_concurrency(2).unwrap();
-        // Warm up libvips and establish baseline object/allocation counts.
-        let _ = Sharp::from_bytes(solid_png(32, 32)).resize(16, 16).png().to_vec().unwrap();
-        let objects = live_objects();
-        let (allocations, bytes) = unsafe {
-            (
-                sharp_rs_sys::vips_tracked_get_allocs(),
-                sharp_rs_sys::vips_tracked_get_mem(),
-            )
-        };
-
-        for _ in 0..5 {
+        let run_timed_out = || {
             let start = Instant::now();
             let err = Sharp::from_bytes(solid_png(64, 64))
                 .resize(4000, 4000)
@@ -1688,6 +1678,21 @@ isolated! {
                 "",
                 "timed-out pipeline left text in libvips error buffer"
             );
+        };
+
+        // One round first so libvips initializes its worker pool and any lazy
+        // blur/conv buffers before we snapshot the baseline.
+        run_timed_out();
+        let objects = live_objects();
+        let (allocations, bytes) = unsafe {
+            (
+                sharp_rs_sys::vips_tracked_get_allocs(),
+                sharp_rs_sys::vips_tracked_get_mem(),
+            )
+        };
+
+        for _ in 0..5 {
+            run_timed_out();
         }
 
         assert_eq!(live_objects(), objects, "libvips objects leaked after timeout");
