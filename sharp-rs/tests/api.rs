@@ -1561,3 +1561,379 @@ mod timeout {
         );
     }
 }
+
+mod streaming {
+    use super::*;
+    use std::io::{self, Cursor, Read, Write};
+
+    /// Reader that yields at most `chunk` bytes per call and optionally fails
+    /// with an I/O error after `fail_after` bytes.
+    struct ChunkedReader {
+        data: Vec<u8>,
+        pos: usize,
+        chunk: usize,
+        fail_after: Option<usize>,
+    }
+
+    impl ChunkedReader {
+        fn new(data: Vec<u8>, chunk: usize) -> Self {
+            Self {
+                data,
+                pos: 0,
+                chunk,
+                fail_after: None,
+            }
+        }
+
+        fn failing_after(data: Vec<u8>, fail_after: usize) -> Self {
+            Self {
+                data,
+                pos: 0,
+                chunk: 64,
+                fail_after: Some(fail_after),
+            }
+        }
+    }
+
+    impl Read for ChunkedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if let Some(limit) = self.fail_after {
+                if self.pos >= limit {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "simulated mid-stream read error",
+                    ));
+                }
+            }
+            let remaining = &self.data[self.pos..];
+            if remaining.is_empty() {
+                return Ok(0);
+            }
+            let max = match self.fail_after {
+                Some(limit) => (limit - self.pos).min(self.chunk),
+                None => self.chunk,
+            };
+            let n = remaining.len().min(buf.len()).min(max.max(1));
+            buf[..n].copy_from_slice(&remaining[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    /// Writer that fails after `fail_after` bytes written (or on flush if `fail_on_flush`).
+    struct FailingWriter {
+        written: usize,
+        fail_after: Option<usize>,
+        fail_on_flush: bool,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if let Some(limit) = self.fail_after {
+                if self.written >= limit {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "simulated write error",
+                    ));
+                }
+                let allow = (limit - self.written).min(buf.len());
+                self.written += allow;
+                if allow < buf.len() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "simulated write error",
+                    ));
+                }
+                return Ok(allow);
+            }
+            self.written += buf.len();
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.fail_on_flush {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "simulated flush error",
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn from_reader_decodes_jpeg_png_and_webp() {
+        let png = rgb_png(24, 16, |x, y| [(x * 10) as u8, (y * 15) as u8, 42]);
+        let jpeg = Sharp::from_bytes(png.clone()).jpeg().to_vec().unwrap();
+        let webp = Sharp::from_bytes(png.clone()).webp().to_vec().unwrap();
+
+        for (label, data, expected_format) in [
+            ("png", png, "png"),
+            ("jpeg", jpeg, "jpeg"),
+            ("webp", webp, "webp"),
+        ] {
+            let meta = Sharp::from_reader(ChunkedReader::new(data.clone(), 128))
+                .metadata()
+                .unwrap_or_else(|e| panic!("{label} metadata failed: {e}"));
+            assert_eq!(meta.format, expected_format, "{label}");
+            assert_eq!((meta.width, meta.height), (24, 16), "{label}");
+
+            let out = Sharp::from_reader(ChunkedReader::new(data, 128))
+                .resize(12, 8)
+                .png()
+                .to_vec()
+                .unwrap_or_else(|e| panic!("{label} resize failed: {e}"));
+            let decoded = decode_png(&out);
+            assert_eq!((decoded.width, decoded.height), (12, 8), "{label}");
+        }
+    }
+
+    #[test]
+    fn from_reader_rejects_svg_without_allow_svg() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='red'/></svg>".to_vec();
+        let err = Sharp::from_reader(Cursor::new(svg.clone())).png().to_vec();
+        assert!(
+            matches!(err, Err(SharpError::UnsupportedInput { ref format }) if format == "svg"),
+            "{err:?}"
+        );
+
+        let allowed = Sharp::from_reader(Cursor::new(svg))
+            .allow_svg()
+            .png()
+            .to_vec()
+            .unwrap();
+        let decoded = decode_png(&allowed);
+        assert_eq!((decoded.width, decoded.height), (16, 16));
+    }
+
+    #[test]
+    fn from_reader_enforces_input_pixel_limit() {
+        let bomb = png_bomb(20_000, 20_000);
+        let err = Sharp::from_reader(Cursor::new(bomb)).png().to_vec();
+        assert!(
+            matches!(err, Err(SharpError::InputTooLarge { .. })),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn from_reader_propagates_io_error_mid_stream() {
+        let png = rgb_png(64, 64, |x, y| {
+            [(x * 3) as u8, (y * 3) as u8, ((x + y) % 255) as u8]
+        });
+        let fail_at = png.len() / 2;
+        let err = Sharp::from_reader(ChunkedReader::failing_after(png, fail_at))
+            .png()
+            .to_vec();
+        match err {
+            Err(SharpError::StreamIo(io_err)) => {
+                assert_eq!(io_err.kind(), io::ErrorKind::BrokenPipe);
+            }
+            other => panic!("expected StreamIo(BrokenPipe), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn from_reader_cannot_be_executed_twice() {
+        let png = solid_png(8, 8);
+        let pipeline = Sharp::from_reader(Cursor::new(png)).png();
+        let first = pipeline.clone().to_vec();
+        assert!(first.is_ok());
+        invalid_argument(pipeline.to_vec());
+    }
+
+    #[test]
+    fn to_writer_matches_to_vec_for_all_formats() {
+        let png = rgb_png(20, 16, |x, y| [(x * 12) as u8, (y * 15) as u8, 100]);
+
+        for format in [Format::Jpeg, Format::Png, Format::Webp, Format::Avif] {
+            let expected = Sharp::from_bytes(png.clone())
+                .format(format)
+                .to_vec()
+                .unwrap();
+            let mut streamed = Vec::new();
+            Sharp::from_bytes(png.clone())
+                .format(format)
+                .to_writer(&mut streamed)
+                .unwrap();
+            assert_eq!(streamed, expected, "mismatch for format {format:?}");
+        }
+    }
+
+    #[test]
+    fn to_writer_propagates_write_and_flush_errors() {
+        let png = rgb_png(32, 32, |x, y| [(x * 7) as u8, (y * 7) as u8, 50]);
+
+        let write_err = Sharp::from_bytes(png.clone())
+            .png()
+            .to_writer(FailingWriter {
+                written: 0,
+                fail_after: Some(16),
+                fail_on_flush: false,
+            });
+        match write_err {
+            Err(SharpError::StreamIo(io_err)) => {
+                assert_eq!(io_err.kind(), io::ErrorKind::BrokenPipe);
+            }
+            other => panic!("expected StreamIo(BrokenPipe), got {other:?}"),
+        }
+
+        let flush_err = Sharp::from_bytes(png).png().to_writer(FailingWriter {
+            written: 0,
+            fail_after: None,
+            fail_on_flush: true,
+        });
+        match flush_err {
+            Err(SharpError::StreamIo(io_err)) => {
+                assert_eq!(io_err.kind(), io::ErrorKind::WriteZero);
+            }
+            other => panic!("expected StreamIo(WriteZero), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn from_reader_to_writer_end_to_end() {
+        let png = rgb_png(32, 24, |x, y| [(x * 8) as u8, (y * 10) as u8, 128]);
+        let expected = Sharp::from_bytes(png.clone())
+            .resize(16, 12)
+            .webp()
+            .to_vec()
+            .unwrap();
+
+        let mut streamed = Vec::new();
+        Sharp::from_reader(ChunkedReader::new(png, 96))
+            .resize(16, 12)
+            .webp()
+            .to_writer(&mut streamed)
+            .unwrap();
+
+        assert_eq!(streamed, expected);
+    }
+
+    #[cfg(feature = "tokio")]
+    mod async_streaming {
+        use super::*;
+        use std::pin::Pin;
+        use std::sync::{Arc, Mutex};
+        use std::task::{Context, Poll};
+        use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+        struct SharedAsyncWriter {
+            buf: Arc<Mutex<Vec<u8>>>,
+            fail_after: Option<usize>,
+        }
+
+        impl AsyncWrite for SharedAsyncWriter {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                data: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                let mut guard = self.buf.lock().unwrap();
+                if let Some(limit) = self.fail_after {
+                    if guard.len() + data.len() > limit {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "simulated async write error",
+                        )));
+                    }
+                }
+                guard.extend_from_slice(data);
+                Poll::Ready(Ok(data.len()))
+            }
+
+            fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        struct FailingAsyncReader {
+            data: Vec<u8>,
+            pos: usize,
+            fail_after: usize,
+        }
+
+        impl AsyncRead for FailingAsyncReader {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                if self.pos >= self.fail_after {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::ConnectionReset,
+                        "simulated async read error",
+                    )));
+                }
+                let remain = (self.fail_after - self.pos).min(buf.remaining()).min(64);
+                let end = self.pos + remain;
+                buf.put_slice(&self.data[self.pos..end]);
+                self.pos = end;
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        #[tokio::test]
+        async fn from_async_reader_and_to_async_writer_end_to_end() {
+            let png = rgb_png(24, 16, |x, y| [(x * 10) as u8, (y * 15) as u8, 77]);
+            let expected = Sharp::from_bytes(png.clone())
+                .resize(12, 8)
+                .webp()
+                .to_vec_async()
+                .await
+                .unwrap();
+
+            let sink = Arc::new(Mutex::new(Vec::new()));
+            Sharp::from_async_reader(Cursor::new(png))
+                .resize(12, 8)
+                .webp()
+                .to_async_writer(SharedAsyncWriter {
+                    buf: Arc::clone(&sink),
+                    fail_after: None,
+                })
+                .await
+                .unwrap();
+
+            assert_eq!(*sink.lock().unwrap(), expected);
+        }
+
+        #[tokio::test]
+        async fn async_streaming_propagates_read_and_write_errors() {
+            let png = rgb_png(48, 48, |x, y| [(x * 4) as u8, (y * 4) as u8, 20]);
+            let fail_at = png.len() / 2;
+
+            let read_err = Sharp::from_async_reader(FailingAsyncReader {
+                data: png.clone(),
+                pos: 0,
+                fail_after: fail_at,
+            })
+            .png()
+            .to_vec_async()
+            .await;
+            match read_err {
+                Err(SharpError::StreamIo(io_err)) => {
+                    assert_eq!(io_err.kind(), io::ErrorKind::ConnectionReset);
+                }
+                other => panic!("expected StreamIo(ConnectionReset), got {other:?}"),
+            }
+
+            let write_err = Sharp::from_bytes(png)
+                .png()
+                .to_async_writer(SharedAsyncWriter {
+                    buf: Arc::new(Mutex::new(Vec::new())),
+                    fail_after: Some(16),
+                })
+                .await;
+            match write_err {
+                Err(SharpError::StreamIo(io_err)) => {
+                    assert_eq!(io_err.kind(), io::ErrorKind::BrokenPipe);
+                }
+                other => panic!("expected StreamIo(BrokenPipe), got {other:?}"),
+            }
+        }
+    }
+}

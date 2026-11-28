@@ -2,6 +2,14 @@
 
 All notable changes to `sharp-rs` and `sharp-rs-sys` are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `sharp-rs`: Cooperative pipeline cancellation and timeouts via `Sharp::timeout(Duration)`, `SharpError::TimedOut`, `SharpError::Cancelled`, and automatic cancellation when dropping running `to_vec_async`, `to_file_async`, or `to_async_writer` futures.
+- `sharp-rs`: Streaming I/O via `Sharp::from_reader`, `Sharp::to_writer`, `Sharp::from_async_reader`, `Sharp::to_async_writer`, and `SharpError::StreamIo`.
+- `sharp-rs-sys`: FFI bindings for `vips_image_set_kill`, `vips_image_iskilled`, `vips_image_set_progress`, `vips_source_custom_new`, `vips_target_custom_new`, `vips_image_write_to_target`, and `g_signal_connect_data`.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

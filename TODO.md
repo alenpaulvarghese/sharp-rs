@@ -8,6 +8,6 @@ What's left to do. See `DESIGN.md` for what's been built and why.
 
 ## Future / Advanced
 
-- `[ ]` Streams (Piping Tokio `AsyncRead`/`AsyncWrite` streams directly into `libvips`).
-- `[ ]` Cancellation or timeouts for running pipelines (`vips_image_set_kill`).
-- `[ ]` Metadata in output (`keep`), arbitrary rotation angles and animated output.
+- `[x]` Streams (Piping Tokio `AsyncRead`/`AsyncWrite` and `std::io::Read`/`Write` streams directly into `libvips`).
+- `[x]` Cancellation or timeouts for running pipelines (`vips_image_set_kill`).
+- `[ ]` Arbitrary rotation angles and animated output.

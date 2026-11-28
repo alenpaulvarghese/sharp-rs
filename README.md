@@ -24,14 +24,14 @@ let bytes = Sharp::from_path("input.jpg")
 
 | | |
 | :--- | :--- |
-| Input | `from_path`, `from_bytes`: JPEG, PNG, WebP, AVIF, GIF, TIFF, and SVG with `allow_svg` |
+| Input | `from_path`, `from_bytes`, `from_reader`, `from_async_reader`: JPEG, PNG, WebP, AVIF, GIF, TIFF, and SVG with `allow_svg` |
 | Output | `jpeg`, `png`, `webp`, `avif`, `format`, with `quality` |
 | Resize | `resize`, `resize_width`, `resize_height`, `fit`, `background`, `without_enlargement` |
 | Transform | `extract`, `rotate`, `flip`, `flop`, `auto_orient`, `grayscale`, `blur`, `sharpen`, `negate` |
 | Composite | `composite` with `Overlay`, `Gravity`, `BlendMode`, and `opacity` |
 | Metadata | `keep_metadata`, `with_exif` |
-| Safety | `limit_input_pixels`, `limit_input_channels`, `limit_output_pixels`, `fail_on`, `allow_svg` |
-| Run | `to_vec`, `to_file`, `metadata`, and `*_async` versions on Tokio |
+| Safety | `limit_input_pixels`, `limit_input_channels`, `limit_output_pixels`, `fail_on`, `allow_svg`, `timeout` |
+| Run | `to_vec`, `to_writer`, `to_file`, `metadata`, and `*_async` / `to_async_writer` on Tokio |
 
 Output keeps sharp's defaults: 8-bit sRGB with metadata stripped, and the same encoder settings.
 
@@ -85,7 +85,7 @@ let bytes = Sharp::from_bytes(upload)
 
 - **Leave SVG off.** A few kilobytes of SVG can crash the whole process with deeply nested references, or occupy a thread for minutes, and this can't be prevented from here. Only call `allow_svg` for SVG you trust. Node's sharp has the same problem but accepts SVG by default.
 - **Lower `limit_input_pixels`.** The default matches sharp, but a 600 byte progressive JPEG within it can use 500 MB, and rotating a large 16-bit PNG can use well over 1 GB.
-- **Pipelines can't be cancelled or timed out once they've started.** Dropping an async future only cancels it while it's waiting for a turn.
+- **Use `timeout()` for untrusted uploads.** Pipelines abort cooperatively via `vips_image_set_kill` when a timeout elapses or a running async future (`to_vec_async`, `to_file_async`, `to_async_writer`) is dropped.
 - **Error messages are for your logs, and best-effort under load.** libvips has one error buffer per process, so at 8 concurrent failing pipelines about a third of messages lost some text or included another pipeline's. Don't send them to clients, as they could describe another user's upload. Whether a pipeline failed and which operation failed are always correct.
 - **`fail_on` doesn't catch all damage when shrinking on load.** libvips can miss damage in a JPEG decoded at reduced size, and Node's sharp behaves the same way on the same files.
 

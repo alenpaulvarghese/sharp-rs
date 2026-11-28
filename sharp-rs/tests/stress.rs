@@ -567,6 +567,59 @@ fn every_path() -> Vec<Case> {
         }),
     ));
     cases.push(case(
+        "streaming from_reader and to_writer",
+        false,
+        with!(jpeg; {
+            let mut out = Vec::new();
+            Sharp::from_reader(std::io::Cursor::new(jpeg.clone()))
+                .resize(80, 60)
+                .webp()
+                .to_writer(&mut out)?;
+            Ok(out)
+        }),
+    ));
+    cases.push(case(
+        "streaming from_reader fails mid-stream",
+        true,
+        with!(png; {
+            struct FailMid { data: Vec<u8>, pos: usize, limit: usize }
+            impl std::io::Read for FailMid {
+                fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                    if self.pos >= self.limit {
+                        return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "boom"));
+                    }
+                    let n = (self.limit - self.pos).min(buf.len()).min(128);
+                    buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+                    self.pos += n;
+                    Ok(n)
+                }
+            }
+            let limit = png.len() / 2;
+            Sharp::from_reader(FailMid { data: png.clone(), pos: 0, limit })
+                .png()
+                .to_vec()
+        }),
+    ));
+    cases.push(case(
+        "streaming to_writer fails mid-write",
+        true,
+        with!(png; {
+            struct FailWrite(usize);
+            impl std::io::Write for FailWrite {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    if self.0 + buf.len() > 32 {
+                        return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "boom"));
+                    }
+                    self.0 += buf.len();
+                    Ok(buf.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+            }
+            Sharp::from_bytes(png.clone()).png().to_writer(FailWrite(0))?;
+            Ok(Vec::new())
+        }),
+    ));
+    cases.push(case(
         "metadata",
         false,
         with!(jpeg; Sharp::from_bytes(jpeg.clone()).metadata().map(|_| Vec::new())),
