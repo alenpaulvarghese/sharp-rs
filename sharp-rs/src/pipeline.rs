@@ -3,7 +3,7 @@
 
 use crate::error::{Result, SharpError};
 use crate::limits::acquire_pipeline;
-use crate::sharp::{Angle, Color, Fit, Format, Input, Op, Resize, Sharp};
+use crate::sharp::{Angle, Color, Fit, Format, Input, Op, Overlay, Resize, Sharp};
 use crate::vips::{clear_errors, release_freed_memory, with_vips, Image, Source};
 use crate::Metadata;
 use std::ffi::CString;
@@ -23,6 +23,7 @@ const MAX_SVG_DIMENSION: f64 = 32767.0;
 struct Stream {
     image: Image,
     sequential: bool,
+    keep_grayscale: bool,
 }
 
 impl Stream {
@@ -53,7 +54,9 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
             Some(format) => format,
             None => input_format(&input)?,
         };
-        let save_string = save_string(format, sharp.quality)?;
+        let save_string = save_string(format, sharp.quality, sharp)?;
+        let exif_entries = prepare_exif(&sharp.exif)?;
+        let base_has_svg_lock = _svg_lock.is_some();
 
         let orientation = input
             .orientation()
@@ -73,6 +76,7 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
         let mut stream = Stream {
             image: input,
             sequential: true,
+            keep_grayscale: false,
         };
         if orientation.is_some() {
             stream.prepare_random_access()?;
@@ -80,11 +84,19 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
         }
         stream.image = to_working_colourspace(stream.image)?;
         for op in &sharp.ops {
-            stream = apply(stream, op, sharp)?;
+            stream = apply(stream, op, sharp, base_has_svg_lock)?;
         }
         // A local rather than a temporary, because temporaries in a block's final
         // expression outlive its locals, and this must be released before the SVG lock.
-        let image = stream.image.into_srgb()?.without_orientation()?;
+        let mut image = if stream.keep_grayscale {
+            stream.image
+        } else {
+            stream.image.into_srgb()?
+        };
+        if !sharp.keep_metadata || sharp.auto_orient {
+            image = image.without_orientation()?;
+        }
+        let image = image.with_string_metadata(&exif_entries)?;
         image.encode(&save_string)
     });
     if output.is_ok() {
@@ -187,7 +199,11 @@ struct Opened {
 
 /// Opens the input, checking its format before any parser runs.
 fn open(sharp: &Sharp) -> Result<Opened> {
-    let source = match &sharp.input {
+    open_input(&sharp.input, sharp.allow_svg, false)
+}
+
+fn open_input(input: &Input, allow_svg: bool, svg_locked: bool) -> Result<Opened> {
+    let source = match input {
         Input::Path(path) => Source::from_path(path)?,
         Input::Bytes(bytes) if bytes.is_empty() => {
             return Err(SharpError::InvalidArgument(
@@ -199,8 +215,12 @@ fn open(sharp: &Sharp) -> Result<Opened> {
 
     let loader = source.loader()?;
     let format = format_name(&loader);
-    let _svg_lock = if format == "svg" && sharp.allow_svg {
-        Some(SVG_LOCK.lock().unwrap_or_else(PoisonError::into_inner))
+    let _svg_lock = if format == "svg" && allow_svg {
+        if svg_locked {
+            None
+        } else {
+            Some(SVG_LOCK.lock().unwrap_or_else(PoisonError::into_inner))
+        }
     } else if ACCEPTED_FORMATS.contains(&format) {
         None
     } else {
@@ -230,9 +250,9 @@ fn validate(sharp: &Sharp) -> Result<()> {
     }
 
     for op in &sharp.ops {
-        match *op {
+        match op {
             Op::Resize(Resize { width, height }) => {
-                if width == Some(0) || height == Some(0) {
+                if *width == Some(0) || *height == Some(0) {
                     return invalid("resize dimensions must be greater than zero".to_string());
                 }
                 check_coordinates(&[width.unwrap_or(1), height.unwrap_or(1)])?;
@@ -243,14 +263,39 @@ fn validate(sharp: &Sharp) -> Result<()> {
                 width,
                 height,
             } => {
-                if width == 0 || height == 0 {
+                if *width == 0 || *height == 0 {
                     return invalid("extract dimensions must be greater than zero".to_string());
                 }
-                check_coordinates(&[left, top, width, height])?;
+                check_coordinates(&[*left, *top, *width, *height])?;
             }
-            Op::Rotate(_) | Op::Flip | Op::Flop => {}
+            Op::Blur(sigma) => {
+                if !sigma.is_finite() || !(0.3..=1000.0).contains(sigma) {
+                    return invalid(format!(
+                        "blur sigma must be between 0.3 and 1000.0, got {sigma}"
+                    ));
+                }
+            }
+            Op::Sharpen(sigma) => {
+                if !sigma.is_finite() || !(0.01..=1000.0).contains(sigma) {
+                    return invalid(format!(
+                        "sharpen sigma must be between 0.01 and 1000.0, got {sigma}"
+                    ));
+                }
+            }
+            Op::Composite(overlay) => {
+                if let Some(opacity) = overlay.opacity {
+                    if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+                        return invalid(format!(
+                            "overlay opacity must be between 0.0 and 1.0, got {opacity}"
+                        ));
+                    }
+                }
+            }
+            Op::Rotate(_) | Op::Flip | Op::Flop | Op::Grayscale | Op::Negate => {}
         }
     }
+
+    prepare_exif(&sharp.exif)?;
 
     if let Some(quality) = sharp.quality {
         if !(1..=100).contains(&quality) {
@@ -258,6 +303,29 @@ fn validate(sharp: &Sharp) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn prepare_exif(entries: &[(String, String)]) -> Result<Vec<(CString, CString)>> {
+    let mut prepared = Vec::with_capacity(entries.len());
+    for (tag, value) in entries {
+        let normalized = if tag.starts_with("exif-") {
+            tag.clone()
+        } else if tag.starts_with("ifd") {
+            format!("exif-{tag}")
+        } else {
+            return Err(SharpError::InvalidArgument(format!(
+                "EXIF tag `{tag}` must start with `exif-` or `ifd` (for example `exif-ifd0-Copyright`)"
+            )));
+        };
+        let c_name = CString::new(normalized).map_err(|_| {
+            SharpError::InvalidArgument(format!("EXIF tag `{tag}` contains a NUL byte"))
+        })?;
+        let c_value = CString::new(value.as_str()).map_err(|_| {
+            SharpError::InvalidArgument(format!("EXIF value for `{tag}` contains a NUL byte"))
+        })?;
+        prepared.push((c_name, c_value));
+    }
+    Ok(prepared)
 }
 
 fn check_coordinates(values: &[u32]) -> Result<()> {
@@ -286,21 +354,28 @@ fn input_format(image: &Image) -> Result<Format> {
 }
 
 /// The encoder defaults match Node's `sharp`, rather than libvips' own.
-fn save_string(format: Format, quality: Option<u8>) -> Result<CString> {
+fn save_string(format: Format, quality: Option<u8>, sharp: &Sharp) -> Result<CString> {
     let quality_or = |default: u8| quality.unwrap_or(default);
+    let keep = if sharp.keep_metadata {
+        "all"
+    } else if !sharp.exif.is_empty() {
+        "exif"
+    } else {
+        "none"
+    };
     let save_string = match format {
         Format::Jpeg => format!(
-            ".jpg[Q={},subsample-mode=on,optimize-coding=true,keep=none]",
+            ".jpg[Q={},subsample-mode=on,optimize-coding=true,keep={keep}]",
             quality_or(80)
         ),
-        Format::Webp => format!(".webp[Q={},keep=none]", quality_or(80)),
-        Format::Avif => format!(".avif[Q={},subsample-mode=off,keep=none]", quality_or(50)),
+        Format::Webp => format!(".webp[Q={},keep={keep}]", quality_or(80)),
+        Format::Avif => format!(".avif[Q={},subsample-mode=off,keep={keep}]", quality_or(50)),
         Format::Png if quality.is_some() => {
             return Err(SharpError::InvalidArgument(
                 "PNG is lossless and has no quality setting".to_string(),
             ));
         }
-        Format::Png => ".png[keep=none]".to_string(),
+        Format::Png => format!(".png[keep={keep}]"),
     };
     Ok(CString::new(save_string).expect("save strings contain no NUL bytes"))
 }
@@ -337,9 +412,11 @@ fn shrink_on_load_option(
                 first_resize = Some(*resize);
                 break;
             }
-            Op::Extract { .. } => return Ok(None),
+            Op::Extract { .. } | Op::Composite(_) | Op::Blur(_) | Op::Sharpen(_) => {
+                return Ok(None);
+            }
             Op::Rotate(Angle::D90 | Angle::D270) => axes_swapped = !axes_swapped,
-            Op::Rotate(Angle::D180) | Op::Flip | Op::Flop => {}
+            Op::Rotate(Angle::D180) | Op::Flip | Op::Flop | Op::Grayscale | Op::Negate => {}
         }
     }
     let Some(resize) = first_resize else {
@@ -394,9 +471,11 @@ fn shrink_on_load_option(
     })
 }
 
-fn apply(mut stream: Stream, op: &Op, sharp: &Sharp) -> Result<Stream> {
-    stream.image = match *op {
-        Op::Resize(resize) => apply_resize(stream.image, resize, sharp)?,
+fn apply(mut stream: Stream, op: &Op, sharp: &Sharp, base_has_svg_lock: bool) -> Result<Stream> {
+    match op {
+        Op::Resize(resize) => {
+            stream.image = apply_resize(stream.image, *resize, sharp)?;
+        }
         Op::Extract {
             left,
             top,
@@ -405,8 +484,8 @@ fn apply(mut stream: Stream, op: &Op, sharp: &Sharp) -> Result<Stream> {
         } => {
             let image = &stream.image;
             // Checked here because libvips' error text is unreliable under concurrency.
-            if u64::from(left) + u64::from(width) > image.width() as u64
-                || u64::from(top) + u64::from(height) > image.height() as u64
+            if u64::from(*left) + u64::from(*width) > image.width() as u64
+                || u64::from(*top) + u64::from(*height) > image.height() as u64
             {
                 return Err(SharpError::InvalidArgument(format!(
                     "extract region {width}x{height} at ({left}, {top}) is outside the {}x{} image",
@@ -414,18 +493,81 @@ fn apply(mut stream: Stream, op: &Op, sharp: &Sharp) -> Result<Stream> {
                     image.height()
                 )));
             }
-            image.extract(left as i32, top as i32, width as i32, height as i32)?
+            stream.image =
+                image.extract(*left as i32, *top as i32, *width as i32, *height as i32)?;
         }
         Op::Rotate(angle) => {
             stream.prepare_random_access()?;
-            stream.image.rotate(angle.to_vips())?
+            stream.image = stream.image.rotate(angle.to_vips())?;
         }
         Op::Flip => {
             stream.prepare_random_access()?;
-            stream.image.flip_vertical()?
+            stream.image = stream.image.flip_vertical()?;
         }
-        Op::Flop => stream.image.flip_horizontal()?,
-    };
+        Op::Flop => {
+            stream.image = stream.image.flip_horizontal()?;
+        }
+        Op::Grayscale => {
+            stream.image = stream.image.into_grayscale()?;
+            stream.keep_grayscale = true;
+        }
+        Op::Blur(sigma) => {
+            let sigma = *sigma;
+            stream.image = if stream.image.has_alpha() {
+                stream.image.premultiplied(|img| img.blur(sigma))?
+            } else {
+                stream.image.blur(sigma)?
+            };
+        }
+        Op::Sharpen(sigma) => {
+            stream.image = stream.image.sharpen(*sigma)?;
+        }
+        Op::Negate => {
+            stream.image = stream.image.negate()?;
+        }
+        Op::Composite(overlay) => {
+            stream = apply_composite(stream, overlay, sharp, base_has_svg_lock)?;
+        }
+    }
+    Ok(stream)
+}
+
+fn apply_composite(
+    mut stream: Stream,
+    overlay: &Overlay,
+    sharp: &Sharp,
+    base_has_svg_lock: bool,
+) -> Result<Stream> {
+    let Opened {
+        source,
+        _svg_lock: _ov_svg_lock,
+    } = open_input(&overlay.input, sharp.allow_svg, base_has_svg_lock)?;
+    let options = load_options(sharp);
+    let ov = Image::load(&source, &CString::new(options).expect("no NUL bytes"))?;
+    check_input_limits(&ov, sharp)?;
+    let mut ov = to_working_colourspace(ov)?.into_srgb()?;
+    if let Some(opacity) = overlay.opacity {
+        if opacity < 1.0 {
+            ov = ov.with_opacity(opacity)?;
+        }
+    }
+
+    stream.image = stream.image.into_srgb()?;
+    stream.prepare_random_access()?;
+    let (x, y) = overlay.position.unwrap_or_else(|| {
+        overlay.gravity.offset(
+            stream.image.width(),
+            stream.image.height(),
+            ov.width(),
+            ov.height(),
+        )
+    });
+    stream.image = stream
+        .image
+        .composite2(&ov, overlay.blend.to_vips(), x, y)?;
+    stream.keep_grayscale = false;
+    // Drop the overlay image before `_ov_svg_lock` is released.
+    drop(ov);
     Ok(stream)
 }
 

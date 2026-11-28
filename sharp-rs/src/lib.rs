@@ -76,5 +76,5 @@ mod vips;
 
 pub use error::{Result, SharpError};
 pub use limits::set_max_pipelines;
-pub use sharp::{Angle, Color, FailOn, Fit, Format, Metadata, Sharp};
+pub use sharp::{Angle, BlendMode, Color, FailOn, Fit, Format, Gravity, Metadata, Overlay, Sharp};
 pub use vips::set_concurrency;

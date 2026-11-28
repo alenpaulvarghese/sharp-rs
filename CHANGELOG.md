@@ -2,6 +2,16 @@
 
 All notable changes to `sharp-rs` and `sharp-rs-sys` are documented in this file.
 
+## [0.2.0] - 2026-11-28
+
+### Added
+
+- `sharp-rs`: Image compositing via `Sharp::composite`, `Overlay`, `Gravity`, `BlendMode`, and `Overlay::opacity`.
+- `sharp-rs`: Metadata preservation via `Sharp::keep_metadata` and custom EXIF tags via `Sharp::with_exif`.
+- `sharp-rs`: Common transforms: `Sharp::grayscale`, `Sharp::blur`, `Sharp::sharpen`, and `Sharp::negate`.
+- `sharp-rs-sys`: FFI bindings for `vips_gaussblur`, `vips_sharpen`, `vips_invert`, `vips_composite2`, `vips_image_set_string`, `vips_extract_band`, `vips_bandjoin2`, `vips_linear1`, `VIPS_INTERPRETATION_B_W`, and `VIPS_BLEND_MODE_*`.
+- Repo: Added `SECURITY.md` with vulnerability reporting and untrusted-input threat model.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

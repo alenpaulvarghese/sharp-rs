@@ -27,7 +27,9 @@ let bytes = Sharp::from_path("input.jpg")
 | Input | `from_path`, `from_bytes`: JPEG, PNG, WebP, AVIF, GIF, TIFF, and SVG with `allow_svg` |
 | Output | `jpeg`, `png`, `webp`, `avif`, `format`, with `quality` |
 | Resize | `resize`, `resize_width`, `resize_height`, `fit`, `background`, `without_enlargement` |
-| Transform | `extract`, `rotate`, `flip`, `flop`, `auto_orient` |
+| Transform | `extract`, `rotate`, `flip`, `flop`, `auto_orient`, `grayscale`, `blur`, `sharpen`, `negate` |
+| Composite | `composite` with `Overlay`, `Gravity`, `BlendMode`, and `opacity` |
+| Metadata | `keep_metadata`, `with_exif` |
 | Safety | `limit_input_pixels`, `limit_input_channels`, `limit_output_pixels`, `fail_on`, `allow_svg` |
 | Run | `to_vec`, `to_file`, `metadata`, and `*_async` versions on Tokio |
 
@@ -91,7 +93,7 @@ let bytes = Sharp::from_bytes(upload)
 
 ```toml
 [dependencies]
-sharp-rs = "0.1"
+sharp-rs = "0.2"
 ```
 
 `cargo build` doesn't need libvips installed. It looks for libvips in this order:

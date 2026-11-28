@@ -514,6 +514,132 @@ impl Image {
         })
     }
 
+    /// Converts to single-band greyscale (`B_W`), preserving any alpha band.
+    pub(crate) fn into_grayscale(self) -> Result<Self> {
+        let source = self.interpretation();
+        if source == VIPS_INTERPRETATION_B_W {
+            return Ok(self);
+        }
+        operation("grayscale", |out| unsafe {
+            vips_colourspace(
+                self.ptr,
+                out,
+                VIPS_INTERPRETATION_B_W,
+                c"source_space".as_ptr(),
+                source,
+                END,
+            )
+        })
+    }
+
+    /// Applies a Gaussian blur with standard deviation `sigma`.
+    pub(crate) fn blur(&self, sigma: f64) -> Result<Self> {
+        operation("blur", |out| unsafe {
+            vips_gaussblur(self.ptr, out, sigma, END)
+        })
+    }
+
+    /// Sharpens using an unsharp mask with standard deviation `sigma`.
+    pub(crate) fn sharpen(&self, sigma: f64) -> Result<Self> {
+        operation("sharpen", |out| unsafe {
+            vips_sharpen(self.ptr, out, c"sigma".as_ptr(), sigma, END)
+        })
+    }
+
+    /// Inverts colour channels while keeping any alpha channel intact.
+    pub(crate) fn negate(&self) -> Result<Self> {
+        if !self.has_alpha() {
+            return operation("negate", |out| unsafe { vips_invert(self.ptr, out, END) });
+        }
+        let bands = self.bands();
+        let colour = operation("extract band", |out| unsafe {
+            vips_extract_band(self.ptr, out, 0, c"n".as_ptr(), bands - 1, END)
+        })?;
+        let alpha = operation("extract band", |out| unsafe {
+            vips_extract_band(self.ptr, out, bands - 1, c"n".as_ptr(), 1, END)
+        })?;
+        let inverted = operation("negate", |out| unsafe { vips_invert(colour.ptr, out, END) })?;
+        operation("bandjoin", |out| unsafe {
+            vips_bandjoin2(inverted.ptr, alpha.ptr, out, END)
+        })
+    }
+
+    /// Multiplies the alpha channel by `opacity` (`0.0..=1.0`), adding an alpha
+    /// channel first if the image does not already have one.
+    pub(crate) fn with_opacity(self, opacity: f32) -> Result<Self> {
+        let image = if self.has_alpha() {
+            self
+        } else {
+            self.add_alpha()?
+        };
+        let bands = image.bands();
+        let format = unsafe { vips_image_get_format(image.ptr) };
+        let colour = operation("extract band", |out| unsafe {
+            vips_extract_band(image.ptr, out, 0, c"n".as_ptr(), bands - 1, END)
+        })?;
+        let alpha = operation("extract band", |out| unsafe {
+            vips_extract_band(image.ptr, out, bands - 1, c"n".as_ptr(), 1, END)
+        })?;
+        let scaled = operation("opacity", |out| unsafe {
+            vips_linear1(alpha.ptr, out, f64::from(opacity), 0.0, END)
+        })?
+        .cast(format)?;
+        operation("bandjoin", |out| unsafe {
+            vips_bandjoin2(colour.ptr, scaled.ptr, out, END)
+        })
+    }
+
+    /// Composites `overlay` onto `self` at `(x, y)` using `blend_mode` (`VIPS_BLEND_MODE_*`).
+    pub(crate) fn composite2(
+        &self,
+        overlay: &Self,
+        blend_mode: c_int,
+        x: i32,
+        y: i32,
+    ) -> Result<Self> {
+        operation("composite", |out| unsafe {
+            vips_composite2(
+                self.ptr,
+                overlay.ptr,
+                out,
+                blend_mode,
+                c"x".as_ptr(),
+                x as c_int,
+                c"y".as_ptr(),
+                y as c_int,
+                c"compositing_space".as_ptr(),
+                VIPS_INTERPRETATION_sRGB,
+                c"premultiplied".as_ptr(),
+                0 as gboolean,
+                END,
+            )
+        })
+    }
+
+    /// Sets string metadata fields (such as `exif-ifd0-Copyright`) on a shallow copy.
+    pub(crate) fn with_string_metadata(self, entries: &[(CString, CString)]) -> Result<Self> {
+        if entries.is_empty() {
+            return Ok(self);
+        }
+        let copy = operation("copy", |out| unsafe { vips_copy(self.ptr, out, END) })?;
+        for (name, value) in entries {
+            unsafe { vips_image_set_string(copy.ptr, name.as_ptr(), value.as_ptr()) };
+        }
+        Ok(copy)
+    }
+
+    /// Reads a string metadata field, if present.
+    #[allow(dead_code)]
+    pub(crate) fn get_string_metadata(&self, name: &CStr) -> Option<String> {
+        let mut value = null();
+        unsafe {
+            if vips_image_get_string(self.ptr, name.as_ptr(), &mut value) != 0 || value.is_null() {
+                return None;
+            }
+            Some(CStr::from_ptr(value).to_string_lossy().into_owned())
+        }
+    }
+
     /// Removes the EXIF orientation. `keep=none` doesn't stop the AVIF encoder from
     /// writing it, which would make decoders turn the image a second time.
     pub(crate) fn without_orientation(self) -> Result<Self> {

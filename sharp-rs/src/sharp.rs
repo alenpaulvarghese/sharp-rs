@@ -2,7 +2,17 @@
 
 use crate::error::{Result, SharpError};
 use crate::pipeline;
-use sharp_rs_sys::{VIPS_ANGLE_D180, VIPS_ANGLE_D270, VIPS_ANGLE_D90};
+use sharp_rs_sys::{
+    VIPS_ANGLE_D180, VIPS_ANGLE_D270, VIPS_ANGLE_D90, VIPS_BLEND_MODE_ADD, VIPS_BLEND_MODE_ATOP,
+    VIPS_BLEND_MODE_CLEAR, VIPS_BLEND_MODE_COLOUR_BURN, VIPS_BLEND_MODE_COLOUR_DODGE,
+    VIPS_BLEND_MODE_DARKEN, VIPS_BLEND_MODE_DEST, VIPS_BLEND_MODE_DEST_ATOP,
+    VIPS_BLEND_MODE_DEST_IN, VIPS_BLEND_MODE_DEST_OUT, VIPS_BLEND_MODE_DEST_OVER,
+    VIPS_BLEND_MODE_DIFFERENCE, VIPS_BLEND_MODE_EXCLUSION, VIPS_BLEND_MODE_HARD_LIGHT,
+    VIPS_BLEND_MODE_IN, VIPS_BLEND_MODE_LIGHTEN, VIPS_BLEND_MODE_MULTIPLY, VIPS_BLEND_MODE_OUT,
+    VIPS_BLEND_MODE_OVER, VIPS_BLEND_MODE_OVERLAY, VIPS_BLEND_MODE_SATURATE,
+    VIPS_BLEND_MODE_SCREEN, VIPS_BLEND_MODE_SOFT_LIGHT, VIPS_BLEND_MODE_SOURCE,
+    VIPS_BLEND_MODE_XOR,
+};
 use std::fmt;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -163,6 +173,197 @@ pub struct Metadata {
     pub pages: u32,
 }
 
+/// Anchor position used when compositing an [`Overlay`] without explicit coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gravity {
+    /// Centred both horizontally and vertically.
+    #[default]
+    Center,
+    /// Top edge, horizontally centred.
+    North,
+    /// Top-right corner.
+    Northeast,
+    /// Right edge, vertically centred.
+    East,
+    /// Bottom-right corner.
+    Southeast,
+    /// Bottom edge, horizontally centred.
+    South,
+    /// Bottom-left corner.
+    Southwest,
+    /// Left edge, vertically centred.
+    West,
+    /// Top-left corner.
+    Northwest,
+}
+
+impl Gravity {
+    pub(crate) fn offset(self, base_w: i32, base_h: i32, ov_w: i32, ov_h: i32) -> (i32, i32) {
+        let x = match self {
+            Self::West | Self::Northwest | Self::Southwest => 0,
+            Self::Center | Self::North | Self::South => (base_w - ov_w) / 2,
+            Self::East | Self::Northeast | Self::Southeast => base_w - ov_w,
+        };
+        let y = match self {
+            Self::North | Self::Northeast | Self::Northwest => 0,
+            Self::Center | Self::East | Self::West => (base_h - ov_h) / 2,
+            Self::South | Self::Southeast | Self::Southwest => base_h - ov_h,
+        };
+        (x, y)
+    }
+}
+
+/// Porter-Duff and PDF blend modes used by [`Sharp::composite`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BlendMode {
+    /// Standard alpha compositing of overlay over base.
+    #[default]
+    Over,
+    /// Clears both base and overlay.
+    Clear,
+    /// Replaces base with overlay.
+    Source,
+    /// Keeps overlay only where base is opaque.
+    In,
+    /// Keeps overlay only where base is transparent.
+    Out,
+    /// Draws overlay over base only where base is opaque.
+    Atop,
+    /// Keeps base unchanged.
+    Dest,
+    /// Draws base over overlay.
+    DestOver,
+    /// Keeps base only where overlay is opaque.
+    DestIn,
+    /// Keeps base only where overlay is transparent.
+    DestOut,
+    /// Draws base over overlay only where overlay is opaque.
+    DestAtop,
+    /// Keeps non-overlapping parts of base and overlay.
+    Xor,
+    /// Adds pixel values of base and overlay.
+    Add,
+    /// Saturate blend mode.
+    Saturate,
+    /// Multiplies base and overlay colours.
+    Multiply,
+    /// Screen blend mode.
+    Screen,
+    /// Overlay blend mode.
+    Overlay,
+    /// Selects the darker of base and overlay per channel.
+    Darken,
+    /// Selects the lighter of base and overlay per channel.
+    Lighten,
+    /// Brightens base to reflect overlay.
+    ColourDodge,
+    /// Darkens base to reflect overlay.
+    ColourBurn,
+    /// Hard-light blend mode.
+    HardLight,
+    /// Soft-light blend mode.
+    SoftLight,
+    /// Absolute difference between base and overlay.
+    Difference,
+    /// Exclusion blend mode.
+    Exclusion,
+}
+
+impl BlendMode {
+    pub(crate) fn to_vips(self) -> i32 {
+        match self {
+            Self::Clear => VIPS_BLEND_MODE_CLEAR,
+            Self::Source => VIPS_BLEND_MODE_SOURCE,
+            Self::Over => VIPS_BLEND_MODE_OVER,
+            Self::In => VIPS_BLEND_MODE_IN,
+            Self::Out => VIPS_BLEND_MODE_OUT,
+            Self::Atop => VIPS_BLEND_MODE_ATOP,
+            Self::Dest => VIPS_BLEND_MODE_DEST,
+            Self::DestOver => VIPS_BLEND_MODE_DEST_OVER,
+            Self::DestIn => VIPS_BLEND_MODE_DEST_IN,
+            Self::DestOut => VIPS_BLEND_MODE_DEST_OUT,
+            Self::DestAtop => VIPS_BLEND_MODE_DEST_ATOP,
+            Self::Xor => VIPS_BLEND_MODE_XOR,
+            Self::Add => VIPS_BLEND_MODE_ADD,
+            Self::Saturate => VIPS_BLEND_MODE_SATURATE,
+            Self::Multiply => VIPS_BLEND_MODE_MULTIPLY,
+            Self::Screen => VIPS_BLEND_MODE_SCREEN,
+            Self::Overlay => VIPS_BLEND_MODE_OVERLAY,
+            Self::Darken => VIPS_BLEND_MODE_DARKEN,
+            Self::Lighten => VIPS_BLEND_MODE_LIGHTEN,
+            Self::ColourDodge => VIPS_BLEND_MODE_COLOUR_DODGE,
+            Self::ColourBurn => VIPS_BLEND_MODE_COLOUR_BURN,
+            Self::HardLight => VIPS_BLEND_MODE_HARD_LIGHT,
+            Self::SoftLight => VIPS_BLEND_MODE_SOFT_LIGHT,
+            Self::Difference => VIPS_BLEND_MODE_DIFFERENCE,
+            Self::Exclusion => VIPS_BLEND_MODE_EXCLUSION,
+        }
+    }
+}
+
+/// An overlay image and placement options for [`Sharp::composite`].
+///
+/// Defaults to [`Gravity::Center`] placement and [`BlendMode::Over`] blending.
+#[derive(Clone, Debug)]
+pub struct Overlay {
+    pub(crate) input: Input,
+    pub(crate) gravity: Gravity,
+    pub(crate) position: Option<(i32, i32)>,
+    pub(crate) blend: BlendMode,
+    pub(crate) opacity: Option<f32>,
+}
+
+impl Overlay {
+    fn new(input: Input) -> Self {
+        Self {
+            input,
+            gravity: Gravity::default(),
+            position: None,
+            blend: BlendMode::default(),
+            opacity: None,
+        }
+    }
+
+    /// Creates an overlay from a regular image file at `path`.
+    pub fn from_path(path: impl AsRef<Path>) -> Self {
+        Self::new(Input::Path(path.as_ref().to_path_buf()))
+    }
+
+    /// Creates an overlay from encoded image bytes in memory.
+    pub fn from_bytes(bytes: impl Into<Vec<u8>>) -> Self {
+        Self::new(Input::Bytes(Arc::new(bytes.into())))
+    }
+
+    /// Positions the overlay relative to the base image using `gravity`, clearing any explicit [`position`](Self::position).
+    pub fn gravity(mut self, gravity: Gravity) -> Self {
+        self.gravity = gravity;
+        self.position = None;
+        self
+    }
+
+    /// Positions the overlay's top-left corner at `(left, top)` pixels on the base image.
+    pub fn position(mut self, left: i32, top: i32) -> Self {
+        self.position = Some((left, top));
+        self
+    }
+
+    /// Sets how the overlay blends with the base image, defaulting to [`BlendMode::Over`].
+    pub fn blend(mut self, mode: BlendMode) -> Self {
+        self.blend = mode;
+        self
+    }
+
+    /// Scales the overlay's alpha channel by `opacity` (`0.0..=1.0`).
+    ///
+    /// Values outside `0.0..=1.0` or non-finite values fail with
+    /// [`SharpError::InvalidArgument`] when the pipeline runs.
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = Some(opacity);
+        self
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Input {
     Path(PathBuf),
@@ -184,7 +385,7 @@ pub(crate) struct Resize {
     pub(crate) height: Option<u32>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Op {
     Resize(Resize),
     Extract {
@@ -196,6 +397,11 @@ pub(crate) enum Op {
     Rotate(Angle),
     Flip,
     Flop,
+    Grayscale,
+    Blur(f64),
+    Sharpen(f64),
+    Negate,
+    Composite(Overlay),
 }
 
 /// Lazy image-processing pipeline builder backed by `libvips`.
@@ -243,6 +449,8 @@ pub struct Sharp {
     pub(crate) limit_input_channels: u32,
     pub(crate) fail_on: FailOn,
     pub(crate) allow_svg: bool,
+    pub(crate) keep_metadata: bool,
+    pub(crate) exif: Vec<(String, String)>,
 }
 
 impl Sharp {
@@ -261,6 +469,8 @@ impl Sharp {
             limit_input_channels: DEFAULT_CHANNEL_LIMIT,
             fail_on: FailOn::default(),
             allow_svg: false,
+            keep_metadata: false,
+            exif: Vec::new(),
         }
     }
 
@@ -455,6 +665,91 @@ impl Sharp {
     /// Mirrors the image horizontally (left to right) at this stage of the pipeline.
     pub fn flop(mut self) -> Self {
         self.ops.push(Op::Flop);
+        self
+    }
+
+    /// Converts the image to 8-bit greyscale at this stage of the pipeline.
+    pub fn grayscale(mut self) -> Self {
+        self.ops.push(Op::Grayscale);
+        self
+    }
+
+    /// Applies a Gaussian blur with standard deviation `sigma` (`0.3..=1000.0`).
+    ///
+    /// Values outside `0.3..=1000.0` or non-finite values fail with
+    /// [`SharpError::InvalidArgument`] when the pipeline runs.
+    pub fn blur(mut self, sigma: f64) -> Self {
+        self.ops.push(Op::Blur(sigma));
+        self
+    }
+
+    /// Sharpens the image using an unsharp mask with standard deviation `sigma` (`0.01..=1000.0`).
+    ///
+    /// Values outside `0.01..=1000.0` or non-finite values fail with
+    /// [`SharpError::InvalidArgument`] when the pipeline runs.
+    pub fn sharpen(mut self, sigma: f64) -> Self {
+        self.ops.push(Op::Sharpen(sigma));
+        self
+    }
+
+    /// Inverts the image's colour channels while keeping any alpha channel intact.
+    pub fn negate(mut self) -> Self {
+        self.ops.push(Op::Negate);
+        self
+    }
+
+    /// Composites `overlay` onto the image at this stage of the pipeline.
+    ///
+    /// The overlay is validated with the same format whitelist, `allow_svg`
+    /// setting, and input pixel/channel limits as the base image.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::{Gravity, Overlay, Sharp};
+    ///
+    /// # fn main() -> sharp_rs::Result<()> {
+    /// # let base: &[u8] = &[
+    /// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+    /// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+    /// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+    /// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    /// # ];
+    /// let watermark = Overlay::from_bytes(base)
+    ///     .gravity(Gravity::Southeast)
+    ///     .opacity(0.5);
+    /// let out = Sharp::from_bytes(base)
+    ///     .resize(8, 8)
+    ///     .composite(watermark)
+    ///     .png()
+    ///     .to_vec()?;
+    /// assert!(out.starts_with(b"\x89PNG"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn composite(mut self, overlay: Overlay) -> Self {
+        self.ops.push(Op::Composite(overlay));
+        self
+    }
+
+    /// Preserves input metadata (EXIF, XMP, IPTC, and ICC profiles) in the output.
+    ///
+    /// By default all metadata is stripped. If [`auto_orient`](Self::auto_orient)
+    /// is also enabled, the EXIF orientation tag is still removed so viewers do
+    /// not rotate the image a second time.
+    pub fn keep_metadata(mut self) -> Self {
+        self.keep_metadata = true;
+        self
+    }
+
+    /// Sets an EXIF string tag on the output image and enables writing EXIF metadata.
+    ///
+    /// `tag` may be a full `libvips` EXIF field name such as
+    /// `"exif-ifd0-Copyright"` or `"exif-ifd0-Artist"`, or a shorthand starting
+    /// with `"ifd"` such as `"ifd0-Copyright"`. Call multiple times to set
+    /// multiple tags.
+    pub fn with_exif(mut self, tag: impl Into<String>, value: impl Into<String>) -> Self {
+        self.exif.push((tag.into(), value.into()));
         self
     }
 

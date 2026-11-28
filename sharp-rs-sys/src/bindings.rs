@@ -74,6 +74,8 @@ pub const VIPS_EXTEND_BACKGROUND: ::std::os::raw::c_int = 5;
 /// `VipsIntent` constant for perceptual ICC colour-profile rendering.
 pub const VIPS_INTENT_PERCEPTUAL: ::std::os::raw::c_int = 0;
 
+/// `VipsInterpretation` constant for single-band greyscale (`B_W`).
+pub const VIPS_INTERPRETATION_B_W: ::std::os::raw::c_int = 1;
 /// `VipsInterpretation` constant for CMYK colour space.
 pub const VIPS_INTERPRETATION_CMYK: ::std::os::raw::c_int = 15;
 /// `VipsInterpretation` constant for 16-bit signed CIELAB colour space.
@@ -84,6 +86,57 @@ pub const VIPS_INTERPRETATION_sRGB: ::std::os::raw::c_int = 22;
 pub const VIPS_INTERPRETATION_RGB16: ::std::os::raw::c_int = 25;
 /// `VipsInterpretation` constant for 16-bit greyscale colour space.
 pub const VIPS_INTERPRETATION_GREY16: ::std::os::raw::c_int = 26;
+
+/// `VipsBlendMode` constant for Porter-Duff `clear`.
+pub const VIPS_BLEND_MODE_CLEAR: ::std::os::raw::c_int = 0;
+/// `VipsBlendMode` constant for Porter-Duff `source`.
+pub const VIPS_BLEND_MODE_SOURCE: ::std::os::raw::c_int = 1;
+/// `VipsBlendMode` constant for Porter-Duff `over`.
+pub const VIPS_BLEND_MODE_OVER: ::std::os::raw::c_int = 2;
+/// `VipsBlendMode` constant for Porter-Duff `in`.
+pub const VIPS_BLEND_MODE_IN: ::std::os::raw::c_int = 3;
+/// `VipsBlendMode` constant for Porter-Duff `out`.
+pub const VIPS_BLEND_MODE_OUT: ::std::os::raw::c_int = 4;
+/// `VipsBlendMode` constant for Porter-Duff `atop`.
+pub const VIPS_BLEND_MODE_ATOP: ::std::os::raw::c_int = 5;
+/// `VipsBlendMode` constant for Porter-Duff `dest`.
+pub const VIPS_BLEND_MODE_DEST: ::std::os::raw::c_int = 6;
+/// `VipsBlendMode` constant for Porter-Duff `dest-over`.
+pub const VIPS_BLEND_MODE_DEST_OVER: ::std::os::raw::c_int = 7;
+/// `VipsBlendMode` constant for Porter-Duff `dest-in`.
+pub const VIPS_BLEND_MODE_DEST_IN: ::std::os::raw::c_int = 8;
+/// `VipsBlendMode` constant for Porter-Duff `dest-out`.
+pub const VIPS_BLEND_MODE_DEST_OUT: ::std::os::raw::c_int = 9;
+/// `VipsBlendMode` constant for Porter-Duff `dest-atop`.
+pub const VIPS_BLEND_MODE_DEST_ATOP: ::std::os::raw::c_int = 10;
+/// `VipsBlendMode` constant for Porter-Duff `xor`.
+pub const VIPS_BLEND_MODE_XOR: ::std::os::raw::c_int = 11;
+/// `VipsBlendMode` constant for additive blending.
+pub const VIPS_BLEND_MODE_ADD: ::std::os::raw::c_int = 12;
+/// `VipsBlendMode` constant for saturate blending.
+pub const VIPS_BLEND_MODE_SATURATE: ::std::os::raw::c_int = 13;
+/// `VipsBlendMode` constant for multiply blending.
+pub const VIPS_BLEND_MODE_MULTIPLY: ::std::os::raw::c_int = 14;
+/// `VipsBlendMode` constant for screen blending.
+pub const VIPS_BLEND_MODE_SCREEN: ::std::os::raw::c_int = 15;
+/// `VipsBlendMode` constant for overlay blending.
+pub const VIPS_BLEND_MODE_OVERLAY: ::std::os::raw::c_int = 16;
+/// `VipsBlendMode` constant for darken blending.
+pub const VIPS_BLEND_MODE_DARKEN: ::std::os::raw::c_int = 17;
+/// `VipsBlendMode` constant for lighten blending.
+pub const VIPS_BLEND_MODE_LIGHTEN: ::std::os::raw::c_int = 18;
+/// `VipsBlendMode` constant for colour-dodge blending.
+pub const VIPS_BLEND_MODE_COLOUR_DODGE: ::std::os::raw::c_int = 19;
+/// `VipsBlendMode` constant for colour-burn blending.
+pub const VIPS_BLEND_MODE_COLOUR_BURN: ::std::os::raw::c_int = 20;
+/// `VipsBlendMode` constant for hard-light blending.
+pub const VIPS_BLEND_MODE_HARD_LIGHT: ::std::os::raw::c_int = 21;
+/// `VipsBlendMode` constant for soft-light blending.
+pub const VIPS_BLEND_MODE_SOFT_LIGHT: ::std::os::raw::c_int = 22;
+/// `VipsBlendMode` constant for difference blending.
+pub const VIPS_BLEND_MODE_DIFFERENCE: ::std::os::raw::c_int = 23;
+/// `VipsBlendMode` constant for exclusion blending.
+pub const VIPS_BLEND_MODE_EXCLUSION: ::std::os::raw::c_int = 24;
 
 extern "C" {
     /// Decrements the reference count of a `GObject` and frees it when it reaches zero.
@@ -493,6 +546,95 @@ extern "C" {
         image: *const VipsImage,
         name: *const ::std::os::raw::c_char,
         out: *mut *const ::std::os::raw::c_char,
+    ) -> ::std::os::raw::c_int;
+
+    /// Sets string metadata field `name` to `str` on an unshared `image`.
+    ///
+    /// # Safety
+    ///
+    /// `image` must be an unshared, valid [`VipsImage`] pointer, and `name` and `str` must be NUL-terminated C strings.
+    pub fn vips_image_set_string(
+        image: *mut VipsImage,
+        name: *const ::std::os::raw::c_char,
+        str: *const ::std::os::raw::c_char,
+    );
+
+    /// Applies a Gaussian blur with standard deviation `sigma` to `in_` into `out`.
+    ///
+    /// # Safety
+    ///
+    /// `in_` and `out` must be valid pointers, and the variadic argument list must end with a null pointer.
+    pub fn vips_gaussblur(
+        in_: *mut VipsImage,
+        out: *mut *mut VipsImage,
+        sigma: f64,
+        ...
+    ) -> ::std::os::raw::c_int;
+
+    /// Sharpens `in_` using an unsharp mask into `out`.
+    ///
+    /// # Safety
+    ///
+    /// `in_` and `out` must be valid pointers, and the variadic argument list must end with a null pointer.
+    pub fn vips_sharpen(in_: *mut VipsImage, out: *mut *mut VipsImage, ...)
+        -> ::std::os::raw::c_int;
+
+    /// Inverts pixel values of `in_` into `out`.
+    ///
+    /// # Safety
+    ///
+    /// `in_` and `out` must be valid pointers, and the variadic argument list must end with a null pointer.
+    pub fn vips_invert(in_: *mut VipsImage, out: *mut *mut VipsImage, ...)
+        -> ::std::os::raw::c_int;
+
+    /// Extracts one or more bands starting at `band` from `in_` into `out`.
+    ///
+    /// # Safety
+    ///
+    /// `in_` and `out` must be valid pointers, and the variadic argument list must end with a null pointer.
+    pub fn vips_extract_band(
+        in_: *mut VipsImage,
+        out: *mut *mut VipsImage,
+        band: ::std::os::raw::c_int,
+        ...
+    ) -> ::std::os::raw::c_int;
+
+    /// Joins bands of `in1` and `in2` into `out`.
+    ///
+    /// # Safety
+    ///
+    /// `in1`, `in2`, and `out` must be valid pointers, and the variadic argument list must end with a null pointer.
+    pub fn vips_bandjoin2(
+        in1: *mut VipsImage,
+        in2: *mut VipsImage,
+        out: *mut *mut VipsImage,
+        ...
+    ) -> ::std::os::raw::c_int;
+
+    /// Computes `in_ * a + b` for every pixel sample into `out`.
+    ///
+    /// # Safety
+    ///
+    /// `in_` and `out` must be valid pointers, and the variadic argument list must end with a null pointer.
+    pub fn vips_linear1(
+        in_: *mut VipsImage,
+        out: *mut *mut VipsImage,
+        a: f64,
+        b: f64,
+        ...
+    ) -> ::std::os::raw::c_int;
+
+    /// Composites `overlay` over `base` using `mode` (`VIPS_BLEND_MODE_*`) into `out`.
+    ///
+    /// # Safety
+    ///
+    /// `base`, `overlay`, and `out` must be valid pointers, and the variadic argument list must end with a null pointer.
+    pub fn vips_composite2(
+        base: *mut VipsImage,
+        overlay: *mut VipsImage,
+        out: *mut *mut VipsImage,
+        mode: ::std::os::raw::c_int,
+        ...
     ) -> ::std::os::raw::c_int;
 
     /// Returns the number of currently active `libvips` tracked allocations.

@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use sharp_rs::{Angle, Color, FailOn, Fit, Format, Sharp, SharpError};
+use sharp_rs::{Angle, BlendMode, Color, FailOn, Fit, Format, Gravity, Overlay, Sharp, SharpError};
 
 const RED: [u8; 3] = [255, 0, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
@@ -1184,5 +1184,294 @@ mod asynchronous {
         let sharp = Sharp::from_bytes(vec![0]);
         assert_send(&sharp);
         assert_send(&sharp.to_vec_async());
+    }
+}
+
+mod transforms {
+    use super::*;
+
+    #[test]
+    fn grayscale_produces_single_channel_output() {
+        let out = Sharp::from_bytes(rgb_png(16, 16, |_, _| RED))
+            .grayscale()
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&out);
+        assert_eq!(pixels.channels, 1);
+        assert_eq!((pixels.width, pixels.height), (16, 16));
+        let luma = pixels.at(8, 8)[0];
+        assert!(
+            luma > 0 && luma < 255,
+            "expected mid-grey for pure red, got {luma}"
+        );
+    }
+
+    #[test]
+    fn grayscale_preserves_alpha() {
+        let out = Sharp::from_bytes(rgba_png(8, 8, |_, _| [255, 0, 0, 128]))
+            .grayscale()
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&out);
+        assert_eq!(pixels.channels, 2);
+        assert_eq!(pixels.at(4, 4)[1], 128);
+    }
+
+    #[test]
+    fn blur_softens_sharp_edge() {
+        let out = halves().blur(2.0).png().to_vec().unwrap();
+        let pixels = decode_png(&out);
+        let seam = pixels.at(20, 10);
+        // On the unblurred image x=20 is pure blue [0, 0, 255]; blur mixes red into it.
+        assert!(seam[0] > 20, "expected red bleed at seam, got {seam:?}");
+        assert!(
+            seam[2] < 235,
+            "expected softened blue at seam, got {seam:?}"
+        );
+    }
+
+    #[test]
+    fn blur_rejects_invalid_sigma() {
+        for bad in [0.0, 0.29, 1001.0, f64::NAN, f64::INFINITY] {
+            invalid_argument(Sharp::from_bytes(solid_png(8, 8)).blur(bad).png().to_vec());
+        }
+    }
+
+    #[test]
+    fn sharpen_runs_and_preserves_dimensions() {
+        let out = halves().sharpen(1.5).png().to_vec().unwrap();
+        let pixels = decode_png(&out);
+        assert_eq!((pixels.width, pixels.height), (40, 20));
+    }
+
+    #[test]
+    fn sharpen_rejects_invalid_sigma() {
+        for bad in [0.0, -1.0, 1001.0, f64::NAN, f64::INFINITY] {
+            invalid_argument(
+                Sharp::from_bytes(solid_png(8, 8))
+                    .sharpen(bad)
+                    .png()
+                    .to_vec(),
+            );
+        }
+    }
+
+    #[test]
+    fn negate_inverts_rgb_and_preserves_alpha() {
+        let rgb_out = Sharp::from_bytes(rgb_png(8, 8, |_, _| [255, 0, 100]))
+            .negate()
+            .png()
+            .to_vec()
+            .unwrap();
+        assert_eq!(decode_png(&rgb_out).at(4, 4), &[0, 255, 155]);
+
+        let rgba_out = Sharp::from_bytes(rgba_png(8, 8, |_, _| [255, 0, 100, 128]))
+            .negate()
+            .png()
+            .to_vec()
+            .unwrap();
+        assert_eq!(decode_png(&rgba_out).at(4, 4), &[0, 255, 155, 128]);
+    }
+}
+
+mod metadata_keep {
+    use super::*;
+
+    fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn with_exif_writes_tags_to_jpeg() {
+        let out = Sharp::from_bytes(solid_png(16, 16))
+            .with_exif("exif-ifd0-Copyright", "Copyright 2026 SharpRS")
+            .with_exif("ifd0-Artist", "Test Author")
+            .jpeg()
+            .to_vec()
+            .unwrap();
+        assert!(contains_bytes(&out, b"Copyright 2026 SharpRS"));
+        assert!(contains_bytes(&out, b"Test Author"));
+
+        // Re-encoding without keep_metadata strips those tags again.
+        let stripped = Sharp::from_bytes(out.clone()).jpeg().to_vec().unwrap();
+        assert!(!contains_bytes(&stripped, b"Copyright 2026 SharpRS"));
+
+        // Re-encoding with keep_metadata preserves them.
+        let kept = Sharp::from_bytes(out)
+            .keep_metadata()
+            .jpeg()
+            .to_vec()
+            .unwrap();
+        assert!(contains_bytes(&kept, b"Copyright 2026 SharpRS"));
+        assert!(contains_bytes(&kept, b"Test Author"));
+    }
+
+    #[test]
+    fn with_exif_rejects_invalid_tag_and_nul_bytes() {
+        invalid_argument(
+            Sharp::from_bytes(solid_png(8, 8))
+                .with_exif("Copyright", "nope")
+                .jpeg()
+                .to_vec(),
+        );
+        invalid_argument(
+            Sharp::from_bytes(solid_png(8, 8))
+                .with_exif("exif-ifd0-Copyright", "bad\0value")
+                .jpeg()
+                .to_vec(),
+        );
+    }
+
+    #[test]
+    fn keep_metadata_preserves_or_clears_orientation() {
+        let oriented = fixture("orient-6.jpg");
+        if !oriented.exists() {
+            return;
+        }
+        let kept = Sharp::from_path(&oriented)
+            .keep_metadata()
+            .jpeg()
+            .to_vec()
+            .unwrap();
+        assert_eq!(
+            Sharp::from_bytes(kept).metadata().unwrap().orientation,
+            Some(6)
+        );
+
+        let auto_kept = Sharp::from_path(&oriented)
+            .auto_orient()
+            .keep_metadata()
+            .jpeg()
+            .to_vec()
+            .unwrap();
+        assert_ne!(
+            Sharp::from_bytes(auto_kept).metadata().unwrap().orientation,
+            Some(6)
+        );
+    }
+}
+
+mod composite {
+    use super::*;
+
+    #[test]
+    fn centers_overlay_by_default() {
+        let base = rgb_png(20, 20, |_, _| RED);
+        let overlay = Overlay::from_bytes(rgb_png(4, 4, |_, _| BLUE));
+        let out = Sharp::from_bytes(base)
+            .composite(overlay)
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&out);
+        assert_eq!(pixels.at(0, 0)[..3], RED);
+        assert_eq!(pixels.at(10, 10)[..3], BLUE);
+    }
+
+    #[test]
+    fn gravity_southeast_places_overlay_in_bottom_right() {
+        let base = rgb_png(20, 20, |_, _| RED);
+        let overlay = Overlay::from_bytes(rgb_png(4, 4, |_, _| BLUE)).gravity(Gravity::Southeast);
+        let out = Sharp::from_bytes(base)
+            .composite(overlay)
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&out);
+        assert_eq!(pixels.at(0, 0)[..3], RED);
+        assert_eq!(pixels.at(18, 18)[..3], BLUE);
+    }
+
+    #[test]
+    fn explicit_position_places_overlay_at_coordinates() {
+        let base = rgb_png(20, 20, |_, _| RED);
+        let overlay = Overlay::from_bytes(rgb_png(4, 4, |_, _| BLUE)).position(2, 3);
+        let out = Sharp::from_bytes(base)
+            .composite(overlay)
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&out);
+        assert_eq!(pixels.at(1, 3)[..3], RED);
+        assert_eq!(pixels.at(2, 3)[..3], BLUE);
+        assert_eq!(pixels.at(5, 6)[..3], BLUE);
+        assert_eq!(pixels.at(6, 6)[..3], RED);
+    }
+
+    #[test]
+    fn opacity_blends_overlay_over_base() {
+        let base = rgb_png(16, 16, |_, _| RED);
+        let overlay = Overlay::from_bytes(rgb_png(16, 16, |_, _| BLUE)).opacity(0.5);
+        let out = Sharp::from_bytes(base)
+            .composite(overlay)
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&out);
+        let px = pixels.at(8, 8);
+        assert!(
+            (110..=145).contains(&px[0]),
+            "expected ~128 red, got {px:?}"
+        );
+        assert!(px[1] < 10, "expected ~0 green, got {px:?}");
+        assert!(
+            (110..=145).contains(&px[2]),
+            "expected ~128 blue, got {px:?}"
+        );
+    }
+
+    #[test]
+    fn blend_mode_multiply_combines_channels() {
+        let base = rgb_png(16, 16, |_, _| RED);
+        let overlay = Overlay::from_bytes(rgb_png(16, 16, |_, _| BLUE)).blend(BlendMode::Multiply);
+        let out = Sharp::from_bytes(base)
+            .composite(overlay)
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&out);
+        assert_eq!(pixels.at(8, 8)[..3], [0, 0, 0]);
+    }
+
+    #[test]
+    fn rejects_invalid_opacity() {
+        for bad in [-0.1_f32, 1.1, f32::NAN, f32::INFINITY] {
+            let overlay = Overlay::from_bytes(solid_png(4, 4)).opacity(bad);
+            invalid_argument(
+                Sharp::from_bytes(solid_png(16, 16))
+                    .composite(overlay)
+                    .png()
+                    .to_vec(),
+            );
+        }
+    }
+
+    #[test]
+    fn enforces_input_limits_on_overlay() {
+        let bomb = Overlay::from_bytes(png_bomb(20_000, 20_000));
+        let err = Sharp::from_bytes(solid_png(16, 16))
+            .composite(bomb)
+            .png()
+            .to_vec();
+        assert!(
+            matches!(err, Err(SharpError::InputTooLarge { .. })),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_svg_overlay_without_allow_svg() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><rect width='4' height='4' fill='blue'/></svg>";
+        let overlay = Overlay::from_bytes(svg.to_vec());
+        let err = Sharp::from_bytes(solid_png(16, 16))
+            .composite(overlay)
+            .png()
+            .to_vec();
+        assert!(
+            matches!(err, Err(SharpError::UnsupportedInput { ref format }) if format == "svg"),
+            "{err:?}"
+        );
     }
 }
