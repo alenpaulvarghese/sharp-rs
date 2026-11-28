@@ -62,6 +62,7 @@ jobs:
     container: rust:1-alpine
     env:
       RUSTFLAGS: -C target-feature=-crt-static
+      RUSTDOCFLAGS: -C target-feature=-crt-static
     steps:
       - run: apk add --no-cache git musl-dev pkgconf libstdc++
       - uses: actions/checkout@v4

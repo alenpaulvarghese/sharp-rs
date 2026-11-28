@@ -3,6 +3,9 @@
 **/target/
 
 # Local tooling state
+.env
+.agents/
+skills-lock.json
 .omo/
 .omc/
 .codegraph/

@@ -286,12 +286,34 @@ mod bundled {
     }
 
     fn copy_runtime_libs(lib_dir: &Path, dest_dir: &Path) {
+        let pid = std::process::id();
         for entry in fs::read_dir(lib_dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap();
             if path.extension().is_some_and(|extension| extension != "lib") {
-                fs::copy(&path, dest_dir.join(name)).unwrap();
+                let dest = dest_dir.join(name);
+                if files_identical(&path, &dest) {
+                    continue;
+                }
+                let partial = dest_dir.join(format!("{}.{pid}.partial", name.to_string_lossy()));
+                fs::copy(&path, &partial).unwrap();
+                if let Err(err) = fs::rename(&partial, &dest) {
+                    let _ = fs::remove_file(&partial);
+                    if !files_identical(&path, &dest) {
+                        panic!("cannot place {}: {err}", dest.display());
+                    }
+                }
             }
         }
+    }
+
+    fn files_identical(a: &Path, b: &Path) -> bool {
+        let (Ok(meta_a), Ok(meta_b)) = (fs::metadata(a), fs::metadata(b)) else {
+            return false;
+        };
+        if meta_a.len() != meta_b.len() {
+            return false;
+        }
+        matches!((fs::read(a), fs::read(b)), (Ok(bytes_a), Ok(bytes_b)) if bytes_a == bytes_b)
     }
 }

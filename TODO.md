@@ -4,7 +4,7 @@ What's left to do. See `DESIGN.md` for what's been built and why.
 
 ## Before Publishing
 
-- `[ ]` Push and get CI passing, especially Windows, which has only been compile-checked.
+- `[x]` Push and get CI passing, especially Windows, which has only been compile-checked.
 - `[ ]` Publish `sharp-rs-sys`, then `sharp-rs`, and update the README's install instructions.
 
 ## Web Integrations

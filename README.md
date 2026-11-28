@@ -84,11 +84,9 @@ let bytes = Sharp::from_bytes(upload)
 
 ## Installation
 
-sharp-rs isn't on crates.io yet, so depend on it from Git:
-
 ```toml
 [dependencies]
-sharp-rs = { git = "https://github.com/alenpaulvarghese/sharp-rs" }
+sharp-rs = "0.1"
 ```
 
 `cargo build` doesn't need libvips installed. It looks for libvips in this order:
