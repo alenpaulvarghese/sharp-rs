@@ -1,5 +1,10 @@
 # sharp-rs
 
+[![Crates.io](https://img.shields.io/crates/v/sharp-rs.svg)](https://crates.io/crates/sharp-rs)
+[![Docs.rs](https://docs.rs/sharp-rs/badge.svg)](https://docs.rs/sharp-rs)
+[![CI](https://github.com/alenpaulvarghese/sharp-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/alenpaulvarghese/sharp-rs/actions/workflows/ci.yml)
+[![License](https://img.shields.io/crates/l/sharp-rs.svg)](LICENSE)
+
 High-performance image processing for Rust, powered by [libvips](https://www.libvips.org/).
 
 ```rust

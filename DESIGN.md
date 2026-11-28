@@ -24,7 +24,7 @@ Build a modern Rust crate providing:
 
 ## 2. Ecosystem Analysis & Comparison
 
-| Feature / Metric | `sharp-rs` (Proposed) | Pure-Rust (`image-rs`) | Low-level Rust `vips` Crates |
+| Feature / Metric | `sharp-rs` | Pure-Rust (`image-rs`) | Low-level Rust `vips` Crates |
 | :--- | :--- | :--- | :--- |
 | **Underlying Engine** | `libvips` (C/C++) | Pure Rust (`image`, `zune-image`) | `libvips` (C/C++) |
 | **Execution Model** | Demand-driven scanline streaming | Eager, full in-memory pixel buffer | Demand-driven scanline streaming |
@@ -93,6 +93,6 @@ The blocking pool isn't enough on its own. It allows 512 threads by default, and
 | Ergonomics: builder, transforms, formats | Done |
 | Async and memory | Done, except streaming |
 | Hardening: comparison with sharp, hostile input, fuzzing, FFI review | Done |
-| Ecosystem: CI, benchmarks, docs | Done, but CI hasn't run on GitHub or Windows yet |
+| Ecosystem: CI, benchmarks, docs, crates.io | Done |
 
 `TODO.md` lists what's left, including web framework integrations and cancelling running pipelines.
