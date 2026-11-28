@@ -1695,6 +1695,14 @@ isolated! {
             run_timed_out();
         }
 
+        // Flush libvips' worker threadpool with a tiny normal pipeline so any
+        // worker-local tile buffer cache from an aborted sink is reclaimed.
+        let _ = Sharp::from_bytes(solid_png(16, 16))
+            .resize(8, 8)
+            .png()
+            .to_vec()
+            .unwrap();
+
         assert_eq!(live_objects(), objects, "libvips objects leaked after timeout");
         let (allocations_after, bytes_after) = unsafe {
             (
