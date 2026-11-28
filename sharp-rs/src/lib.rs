@@ -42,7 +42,8 @@
 //! should never be enabled for untrusted uploads.
 //!
 //! Only JPEG, PNG, WebP, AVIF/HEIF, GIF, and TIFF are accepted by default.
-//! Running pipelines cannot be cancelled or timed out once started. Treat the
+//! Use [`Sharp::timeout`] to bound how long a pipeline may run, or drop an
+//! in-flight `*_async` future to request cancellation via `libvips`. Treat the
 //! text in [`SharpError::Vips`] as diagnostic output for logs rather than
 //! client-facing messages, because `libvips` shares a single error buffer across
 //! the process.

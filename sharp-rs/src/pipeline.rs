@@ -4,10 +4,13 @@
 use crate::error::{Result, SharpError};
 use crate::limits::acquire_pipeline;
 use crate::sharp::{Angle, Color, Fit, Format, Input, Op, Overlay, Resize, Sharp};
-use crate::vips::{clear_errors, release_freed_memory, with_vips, Image, Source};
+use crate::vips::{
+    clear_errors, release_freed_memory, with_vips, CancelReason, CancelToken, Image, Source,
+};
 use crate::Metadata;
 use std::ffi::CString;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Sequential access decodes pixels top to bottom as they're needed, rather than
 /// holding the whole image in memory. Operations that can't work this way call
@@ -28,21 +31,119 @@ struct Stream {
 
 impl Stream {
     /// Decodes into memory if needed. Resizing first means there's less to hold.
-    fn prepare_random_access(&mut self) -> Result<()> {
+    fn prepare_random_access(&mut self, cancel: Option<&CancelToken>) -> Result<()> {
         if self.sequential {
-            self.image = self.image.copy_memory()?;
+            self.image = self.image.copy_memory(cancel)?;
             self.sequential = false;
         }
         Ok(())
     }
 }
 
+/// Background timer that triggers `token` if the pipeline does not finish
+/// before `duration` elapses. Dropping the guard wakes and joins the thread
+/// immediately so finished pipelines never leak threads.
+struct Watchdog {
+    state: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watchdog {
+    fn start(duration: Duration, token: CancelToken) -> Self {
+        let state = Arc::new((Mutex::new(false), Condvar::new()));
+        let thread_state = Arc::clone(&state);
+        let handle = std::thread::Builder::new()
+            .name("sharp-timeout".into())
+            .spawn(move || {
+                let (lock, cvar) = &*thread_state;
+                let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                let deadline = Instant::now() + duration;
+                while !*done {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    let (guard, wait_result) = cvar
+                        .wait_timeout(done, remaining)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    done = guard;
+                    if wait_result.timed_out() && !*done {
+                        break;
+                    }
+                }
+                if !*done {
+                    token.cancel(CancelReason::TimedOut);
+                }
+            })
+            .ok();
+        Self { state, handle }
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.state;
+        {
+            let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            *done = true;
+            cvar.notify_one();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn check_cancel(cancel: Option<&CancelToken>) -> Result<()> {
+    if let Some(token) = cancel {
+        token.check()?;
+    }
+    Ok(())
+}
+
 /// Runs the pipeline. `preferred` is the format to use if the builder didn't
 /// set one; with neither, the image is re-encoded in its input format.
 pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
+    run_cancellable(sharp, preferred, None)
+}
+
+/// Runs the pipeline with an optional external [`CancelToken`] (used by async
+/// futures to abort `libvips` when dropped) in addition to any configured
+/// [`Sharp::timeout`].
+pub(crate) fn run_cancellable(
+    sharp: &Sharp,
+    preferred: Option<Format>,
+    external_cancel: Option<CancelToken>,
+) -> Result<Vec<u8>> {
     validate(sharp)?;
-    let _permit = acquire_pipeline();
+    check_cancel(external_cancel.as_ref())?;
+
+    let deadline = sharp.timeout.map(|duration| Instant::now() + duration);
+    let _permit = acquire_pipeline(deadline).ok_or(SharpError::TimedOut)?;
+    check_cancel(external_cancel.as_ref())?;
+
+    let cancel = match (external_cancel, deadline) {
+        (Some(token), _) => Some(token),
+        (None, Some(_)) => Some(CancelToken::new()),
+        (None, None) => None,
+    };
+
+    let watchdog = match (deadline, cancel.as_ref()) {
+        (Some(deadline), Some(token)) => {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or(SharpError::TimedOut)?;
+            Some(Watchdog::start(remaining, token.clone()))
+        }
+        _ => None,
+    };
+
     let output = with_vips(|| {
+        let cancel_ref = cancel.as_ref();
+        check_cancel(cancel_ref)?;
         let Opened { source, _svg_lock } = open(sharp)?;
         let base_options = load_options(sharp);
         let input = Image::load(
@@ -64,6 +165,7 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
             .filter(|o| *o > 1);
         let input = match shrink_on_load_option(&input, orientation, sharp)? {
             Some(shrink) => {
+                check_cancel(cancel_ref)?;
                 let options = format!("{base_options},{shrink}");
                 let reloaded = Image::load(&source, &CString::new(options).expect("no NUL bytes"))?;
                 // SVG is rendered at the new scale, which can make it larger.
@@ -79,12 +181,13 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
             keep_grayscale: false,
         };
         if orientation.is_some() {
-            stream.prepare_random_access()?;
+            stream.prepare_random_access(cancel_ref)?;
             stream.image = stream.image.auto_orient()?;
         }
         stream.image = to_working_colourspace(stream.image)?;
         for op in &sharp.ops {
-            stream = apply(stream, op, sharp, base_has_svg_lock)?;
+            check_cancel(cancel_ref)?;
+            stream = apply(stream, op, sharp, base_has_svg_lock, cancel_ref)?;
         }
         // A local rather than a temporary, because temporaries in a block's final
         // expression outlive its locals, and this must be released before the SVG lock.
@@ -97,8 +200,9 @@ pub(crate) fn run(sharp: &Sharp, preferred: Option<Format>) -> Result<Vec<u8>> {
             image = image.without_orientation()?;
         }
         let image = image.with_string_metadata(&exif_entries)?;
-        image.encode(&save_string)
+        image.encode(&save_string, cancel_ref)
     });
+    drop(watchdog);
     if output.is_ok() {
         clear_errors();
     }
@@ -302,6 +406,11 @@ fn validate(sharp: &Sharp) -> Result<()> {
             return invalid(format!("quality must be between 1 and 100, got {quality}"));
         }
     }
+    if let Some(timeout) = sharp.timeout {
+        if timeout.is_zero() {
+            return invalid("timeout must be greater than zero".to_string());
+        }
+    }
     Ok(())
 }
 
@@ -471,7 +580,13 @@ fn shrink_on_load_option(
     })
 }
 
-fn apply(mut stream: Stream, op: &Op, sharp: &Sharp, base_has_svg_lock: bool) -> Result<Stream> {
+fn apply(
+    mut stream: Stream,
+    op: &Op,
+    sharp: &Sharp,
+    base_has_svg_lock: bool,
+    cancel: Option<&CancelToken>,
+) -> Result<Stream> {
     match op {
         Op::Resize(resize) => {
             stream.image = apply_resize(stream.image, *resize, sharp)?;
@@ -497,11 +612,11 @@ fn apply(mut stream: Stream, op: &Op, sharp: &Sharp, base_has_svg_lock: bool) ->
                 image.extract(*left as i32, *top as i32, *width as i32, *height as i32)?;
         }
         Op::Rotate(angle) => {
-            stream.prepare_random_access()?;
+            stream.prepare_random_access(cancel)?;
             stream.image = stream.image.rotate(angle.to_vips())?;
         }
         Op::Flip => {
-            stream.prepare_random_access()?;
+            stream.prepare_random_access(cancel)?;
             stream.image = stream.image.flip_vertical()?;
         }
         Op::Flop => {
@@ -526,7 +641,7 @@ fn apply(mut stream: Stream, op: &Op, sharp: &Sharp, base_has_svg_lock: bool) ->
             stream.image = stream.image.negate()?;
         }
         Op::Composite(overlay) => {
-            stream = apply_composite(stream, overlay, sharp, base_has_svg_lock)?;
+            stream = apply_composite(stream, overlay, sharp, base_has_svg_lock, cancel)?;
         }
     }
     Ok(stream)
@@ -537,6 +652,7 @@ fn apply_composite(
     overlay: &Overlay,
     sharp: &Sharp,
     base_has_svg_lock: bool,
+    cancel: Option<&CancelToken>,
 ) -> Result<Stream> {
     let Opened {
         source,
@@ -553,7 +669,7 @@ fn apply_composite(
     }
 
     stream.image = stream.image.into_srgb()?;
-    stream.prepare_random_access()?;
+    stream.prepare_random_access(cancel)?;
     let (x, y) = overlay.position.unwrap_or_else(|| {
         overlay.gravity.offset(
             stream.image.width(),

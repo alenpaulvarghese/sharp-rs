@@ -3,6 +3,7 @@
 #[cfg(feature = "tokio")]
 use std::sync::PoisonError;
 use std::sync::{Condvar, LazyLock, Mutex};
+use std::time::Instant;
 
 /// sharp gets the same default from the size of Node's worker pool.
 const DEFAULT_MAX_PIPELINES: usize = 4;
@@ -34,6 +35,23 @@ impl Gate {
         Permit { gate: self }
     }
 
+    fn acquire_until(&self, deadline: Instant) -> Option<Permit<'_>> {
+        let mut state = self.state.lock().unwrap();
+        while state.active >= state.limit {
+            let remaining = deadline.checked_duration_since(Instant::now())?;
+            if remaining.is_zero() {
+                return None;
+            }
+            let (guard, wait_result) = self.freed.wait_timeout(state, remaining).unwrap();
+            state = guard;
+            if wait_result.timed_out() && state.active >= state.limit {
+                return None;
+            }
+        }
+        state.active += 1;
+        Some(Permit { gate: self })
+    }
+
     /// Returns the previous limit.
     fn set_limit(&self, limit: usize) -> usize {
         let mut state = self.state.lock().unwrap();
@@ -62,8 +80,11 @@ fn default_max_pipelines() -> usize {
 static PIPELINES: LazyLock<Gate> = LazyLock::new(|| Gate::new(default_max_pipelines()));
 
 /// Waits for a turn to run a pipeline. This is what actually enforces the limit.
-pub(crate) fn acquire_pipeline() -> Permit<'static> {
-    PIPELINES.acquire()
+pub(crate) fn acquire_pipeline(deadline: Option<Instant>) -> Option<Permit<'static>> {
+    match deadline {
+        Some(deadline) => PIPELINES.acquire_until(deadline),
+        None => Some(PIPELINES.acquire()),
+    }
 }
 
 /// Async pipelines wait here first, so a burst of requests queues without

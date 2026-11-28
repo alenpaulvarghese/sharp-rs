@@ -1472,3 +1472,92 @@ mod composite {
         );
     }
 }
+
+mod timeout {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn rejects_zero_timeout() {
+        let message = invalid_argument(
+            Sharp::from_bytes(solid_png(8, 8))
+                .timeout(Duration::ZERO)
+                .png()
+                .to_vec(),
+        );
+        assert!(message.contains("timeout"), "{message}");
+    }
+
+    #[test]
+    fn generous_timeout_succeeds_for_to_vec_and_to_file() {
+        let bytes = Sharp::from_bytes(solid_png(32, 32))
+            .resize(16, 16)
+            .timeout(Duration::from_secs(10))
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&bytes);
+        assert_eq!((pixels.width, pixels.height), (16, 16));
+
+        let path = temp_path("timeout-ok.png");
+        Sharp::from_bytes(solid_png(32, 32))
+            .resize(12, 12)
+            .timeout(Duration::from_secs(10))
+            .to_file(&path)
+            .unwrap();
+        let meta = Sharp::from_path(&path).metadata().unwrap();
+        assert_eq!((meta.width, meta.height), (12, 12));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn short_timeout_aborts_slow_pipeline() {
+        // Large upscale + heavy Gaussian blur takes multiple seconds to evaluate
+        // across tiles, so libvips' kill flag aborts it promptly.
+        let start = Instant::now();
+        let err = Sharp::from_bytes(solid_png(64, 64))
+            .resize(4000, 4000)
+            .blur(40.0)
+            .timeout(Duration::from_millis(20))
+            .png()
+            .to_vec();
+        let elapsed = start.elapsed();
+        assert!(
+            matches!(err, Err(SharpError::TimedOut)),
+            "expected TimedOut, got {err:?} after {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "timed-out pipeline took too long to abort: {elapsed:?}"
+        );
+    }
+
+    #[cfg(feature = "tokio")]
+    #[tokio::test]
+    async fn async_generous_timeout_succeeds() {
+        let bytes = Sharp::from_bytes(solid_png(32, 32))
+            .resize(16, 16)
+            .timeout(Duration::from_secs(10))
+            .webp()
+            .to_vec_async()
+            .await
+            .unwrap();
+        assert_eq!(&bytes[8..12], b"WEBP");
+    }
+
+    #[cfg(feature = "tokio")]
+    #[tokio::test]
+    async fn async_short_timeout_returns_timed_out() {
+        let err = Sharp::from_bytes(solid_png(64, 64))
+            .resize(4000, 4000)
+            .blur(40.0)
+            .timeout(Duration::from_millis(20))
+            .png()
+            .to_vec_async()
+            .await;
+        assert!(
+            matches!(err, Err(SharpError::TimedOut)),
+            "expected TimedOut, got {err:?}"
+        );
+    }
+}

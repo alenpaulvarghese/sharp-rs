@@ -66,6 +66,10 @@ pub enum SharpError {
         /// The underlying I/O error.
         source: std::io::Error,
     },
+    /// The pipeline was cancelled before it finished (for example, when its async future was dropped).
+    Cancelled,
+    /// The pipeline exceeded the duration configured with [`Sharp::timeout`](crate::Sharp::timeout).
+    TimedOut,
     /// The Tokio blocking task running an async terminal method panicked or was cancelled.
     #[cfg(feature = "tokio")]
     TaskFailed(String),
@@ -112,6 +116,8 @@ impl fmt::Display for SharpError {
                 )
             }
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            Self::Cancelled => write!(f, "pipeline was cancelled"),
+            Self::TimedOut => write!(f, "pipeline timed out"),
             #[cfg(feature = "tokio")]
             Self::TaskFailed(message) => write!(f, "background task failed: {message}"),
         }

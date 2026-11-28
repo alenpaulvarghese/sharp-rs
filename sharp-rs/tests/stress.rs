@@ -766,6 +766,19 @@ fn every_path() -> Vec<Case> {
             .avif()
             .to_vec()
     }));
+    cases.push(case(
+        "generous timeout succeeds",
+        false,
+        with!(png; Sharp::from_bytes(png.clone()).resize(80, 60).timeout(Duration::from_secs(10)).png().to_vec()),
+    ));
+    cases.push(case("timeout aborts slow pipeline", true, || {
+        Sharp::from_bytes(solid_png(64, 64))
+            .resize(4000, 4000)
+            .blur(40.0)
+            .timeout(Duration::from_millis(10))
+            .png()
+            .to_vec()
+    }));
     cases
 }
 
@@ -1582,6 +1595,108 @@ isolated! {
             })
         });
         assert!(!starved, "the next request took a blocking thread while the aborted pipeline was still running");
+    }
+}
+
+isolated! {
+    /// `Sharp::timeout` aborts a slow pipeline quickly, returns `SharpError::TimedOut`,
+    /// leaves libvips' error buffer empty, and leaks zero libvips objects or pixel buffers.
+    fn timeout_aborts_slow_pipeline_quickly_without_leaks() {
+        set_concurrency(2).unwrap();
+        // Warm up libvips and establish baseline object/allocation counts.
+        let _ = Sharp::from_bytes(solid_png(32, 32)).resize(16, 16).png().to_vec().unwrap();
+        let objects = live_objects();
+        let (allocations, bytes) = unsafe {
+            (
+                sharp_rs_sys::vips_tracked_get_allocs(),
+                sharp_rs_sys::vips_tracked_get_mem(),
+            )
+        };
+
+        for _ in 0..5 {
+            let start = Instant::now();
+            let err = Sharp::from_bytes(solid_png(64, 64))
+                .resize(4000, 4000)
+                .blur(40.0)
+                .timeout(Duration::from_millis(25))
+                .png()
+                .to_vec();
+            let elapsed = start.elapsed();
+            assert!(
+                matches!(err, Err(SharpError::TimedOut)),
+                "expected TimedOut, got {err:?} after {elapsed:?}"
+            );
+            assert!(
+                elapsed < Duration::from_secs(2),
+                "timeout took too long to abort: {elapsed:?}"
+            );
+            assert_eq!(
+                take_vips_error_buffer(),
+                "",
+                "timed-out pipeline left text in libvips error buffer"
+            );
+        }
+
+        assert_eq!(live_objects(), objects, "libvips objects leaked after timeout");
+        let (allocations_after, bytes_after) = unsafe {
+            (
+                sharp_rs_sys::vips_tracked_get_allocs(),
+                sharp_rs_sys::vips_tracked_get_mem(),
+            )
+        };
+        assert_eq!(
+            (allocations_after, bytes_after),
+            (allocations, bytes),
+            "libvips pixel buffers leaked after timeout"
+        );
+    }
+}
+
+isolated! {
+    /// Dropping a running `to_vec_async` future signals `libvips` to abort so the
+    /// single pipeline slot is released much faster than waiting for full completion.
+    fn dropping_a_running_async_future_cancels_libvips_quickly() {
+        set_max_pipelines(1);
+        set_concurrency(2).unwrap();
+        let rt = runtime(4);
+
+        // Measure how long the heavy pipeline takes without cancellation.
+        let heavy = || {
+            Sharp::from_bytes(solid_png(64, 64))
+                .resize(4000, 4000)
+                .blur(35.0)
+                .png()
+        };
+        let baseline_start = Instant::now();
+        heavy().to_vec().unwrap();
+        let baseline = baseline_start.elapsed();
+        report!("heavy pipeline baseline: {baseline:?}");
+
+        let objects = live_objects();
+        let elapsed = within("async future drop cancellation", 60, move || {
+            rt.block_on(async {
+                let running = tokio::spawn(heavy().to_vec_async());
+                sleep(60).await;
+                let cancel_start = Instant::now();
+                running.abort();
+                let _ = running.await;
+                // Because max_pipelines is 1, this pipeline can only run after the
+                // aborted pipeline exits libvips and releases its slot.
+                Sharp::from_bytes(solid_png(32, 32))
+                    .resize_width(8)
+                    .png()
+                    .to_vec_async()
+                    .await
+                    .unwrap();
+                cancel_start.elapsed()
+            })
+        });
+        report!("slot released and next pipeline finished after abort in {elapsed:?} (baseline {baseline:?})");
+        assert!(
+            elapsed < baseline / 2 + Duration::from_millis(250),
+            "cancelled pipeline did not abort faster than baseline: {elapsed:?} vs {baseline:?}"
+        );
+        assert_eq!(live_objects(), objects, "libvips objects leaked after async cancel");
     }
 }
 

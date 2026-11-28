@@ -650,4 +650,25 @@ extern "C" {
     ///
     /// [`vips_init`] must have succeeded before calling this function.
     pub fn vips_tracked_get_mem() -> usize;
+
+    /// Sets or clears the kill flag on `image`, requesting that any in-flight evaluation abort.
+    ///
+    /// # Safety
+    ///
+    /// `image` must be a valid [`VipsImage`] pointer that remains alive for the duration of this call.
+    pub fn vips_image_set_kill(image: *mut VipsImage, kill: gboolean);
+
+    /// Returns non-zero if `image` has been marked killed.
+    ///
+    /// # Safety
+    ///
+    /// `image` must be a valid [`VipsImage`] pointer.
+    pub fn vips_image_iskilled(image: *mut VipsImage) -> gboolean;
+
+    /// Enables or disables progress signalling on `image`, propagating kill state to upstream images.
+    ///
+    /// # Safety
+    ///
+    /// `image` must be a valid [`VipsImage`] pointer.
+    pub fn vips_image_set_progress(image: *mut VipsImage, progress: gboolean);
 }

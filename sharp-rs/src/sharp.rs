@@ -2,6 +2,8 @@
 
 use crate::error::{Result, SharpError};
 use crate::pipeline;
+#[cfg(feature = "tokio")]
+use crate::vips::{CancelReason, CancelToken};
 use sharp_rs_sys::{
     VIPS_ANGLE_D180, VIPS_ANGLE_D270, VIPS_ANGLE_D90, VIPS_BLEND_MODE_ADD, VIPS_BLEND_MODE_ATOP,
     VIPS_BLEND_MODE_CLEAR, VIPS_BLEND_MODE_COLOUR_BURN, VIPS_BLEND_MODE_COLOUR_DODGE,
@@ -18,6 +20,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Matches Node `sharp`'s default input limit (`16383 * 16383` pixels) so
 /// decompression bombs are rejected from header dimensions alone.
@@ -451,6 +454,7 @@ pub struct Sharp {
     pub(crate) allow_svg: bool,
     pub(crate) keep_metadata: bool,
     pub(crate) exif: Vec<(String, String)>,
+    pub(crate) timeout: Option<Duration>,
 }
 
 impl Sharp {
@@ -471,6 +475,7 @@ impl Sharp {
             allow_svg: false,
             keep_metadata: false,
             exif: Vec::new(),
+            timeout: None,
         }
     }
 
@@ -857,6 +862,43 @@ impl Sharp {
         self
     }
 
+    /// Aborts the pipeline with [`SharpError::TimedOut`] if it does not finish within `duration`.
+    ///
+    /// Applies to both synchronous ([`to_vec`](Self::to_vec), [`to_file`](Self::to_file))
+    /// and asynchronous ([`to_vec_async`](Self::to_vec_async),
+    /// [`to_file_async`](Self::to_file_async)) execution. Passing
+    /// [`Duration::ZERO`] fails with [`SharpError::InvalidArgument`] when the
+    /// pipeline runs.
+    ///
+    /// Cancellation is cooperative with `libvips` via `vips_image_set_kill`, so
+    /// the pipeline stops at the next tile or region evaluation boundary.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sharp_rs::Sharp;
+    /// use std::time::Duration;
+    ///
+    /// # fn main() -> sharp_rs::Result<()> {
+    /// # let bytes: &[u8] = &[
+    /// #     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4,
+    /// #     0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84,
+    /// #     120, 156, 99, 248, 207, 192, 0, 71, 12, 196, 113, 0, 174, 147, 15, 241,
+    /// #     208, 95, 35, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    /// # ];
+    /// let out = Sharp::from_bytes(bytes)
+    ///     .timeout(Duration::from_secs(5))
+    ///     .png()
+    ///     .to_vec()?;
+    /// assert!(out.starts_with(b"\x89PNG"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn timeout(mut self, duration: Duration) -> Self {
+        self.timeout = Some(duration);
+        self
+    }
+
     /// Reads header metadata from the input without decoding pixels or running queued operations.
     ///
     /// # Examples
@@ -925,6 +967,8 @@ impl Sharp {
     ///   [`SharpError::TooManyChannels`], or [`SharpError::OutputTooLarge`] if a
     ///   configured limit is exceeded.
     /// - [`SharpError::Io`] if opening the input file fails.
+    /// - [`SharpError::TimedOut`] if [`timeout`](Self::timeout) elapses before
+    ///   the pipeline completes.
     /// - [`SharpError::Vips`] if `libvips` fails to decode, transform, or encode
     ///   the image.
     pub fn to_vec(self) -> Result<Vec<u8>> {
@@ -1044,8 +1088,9 @@ fn format_from_extension(path: &Path) -> Result<Format> {
 /// Work runs on Tokio's blocking thread pool so async tasks are never stalled.
 /// Callers beyond [`set_max_pipelines`](crate::set_max_pipelines) wait
 /// asynchronously without occupying a blocking thread. Dropping a queued future
-/// cancels it before execution begins, whereas work that has already started
-/// runs to completion.
+/// cancels it before execution begins, and dropping a running
+/// [`to_vec_async`](Self::to_vec_async) or [`to_file_async`](Self::to_file_async)
+/// future signals `libvips` to abort the in-flight pipeline.
 #[cfg(feature = "tokio")]
 impl Sharp {
     /// Reads header metadata asynchronously on Tokio's blocking pool; see [`metadata`](Self::metadata).
@@ -1060,6 +1105,9 @@ impl Sharp {
     }
 
     /// Executes the pipeline asynchronously and returns the encoded bytes; see [`to_vec`](Self::to_vec).
+    ///
+    /// Dropping the returned future signals `libvips` to abort the running
+    /// pipeline and release its concurrency slot as soon as evaluation stops.
     ///
     /// # Examples
     ///
@@ -1085,10 +1133,14 @@ impl Sharp {
     /// Returns any error documented on [`to_vec`](Self::to_vec), or
     /// [`SharpError::TaskFailed`] if the blocking task panics or is cancelled.
     pub async fn to_vec_async(self) -> Result<Vec<u8>> {
-        run_blocking(move || self.to_vec()).await
+        run_blocking_cancellable(move |cancel| pipeline::run_cancellable(&self, None, Some(cancel)))
+            .await
     }
 
     /// Executes the pipeline asynchronously and writes atomically to `path`; see [`to_file`](Self::to_file).
+    ///
+    /// Dropping the returned future signals `libvips` to abort the running
+    /// pipeline and avoids writing the destination file.
     ///
     /// # Examples
     ///
@@ -1111,7 +1163,42 @@ impl Sharp {
     /// [`SharpError::TaskFailed`] if the blocking task panics or is cancelled.
     pub async fn to_file_async(self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref().to_path_buf();
-        run_blocking(move || self.to_file(path)).await
+        run_blocking_cancellable(move |cancel| {
+            let preferred = if self.format.is_none() {
+                Some(format_from_extension(&path)?)
+            } else {
+                None
+            };
+            let bytes = pipeline::run_cancellable(&self, preferred, Some(cancel.clone()))?;
+            cancel.check()?;
+            write_atomically(&path, &bytes).map_err(|source| SharpError::Io { path, source })
+        })
+        .await
+    }
+}
+
+#[cfg(feature = "tokio")]
+struct CancelOnDrop {
+    token: Option<CancelToken>,
+}
+
+#[cfg(feature = "tokio")]
+impl CancelOnDrop {
+    fn new(token: CancelToken) -> Self {
+        Self { token: Some(token) }
+    }
+
+    fn disarm(&mut self) {
+        self.token = None;
+    }
+}
+
+#[cfg(feature = "tokio")]
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(token) = self.token.take() {
+            token.cancel(CancelReason::Cancelled);
+        }
     }
 }
 
@@ -1128,4 +1215,22 @@ async fn run_blocking<T: Send + 'static>(
     })
     .await
     .map_err(|error| SharpError::TaskFailed(error.to_string()))?
+}
+
+#[cfg(feature = "tokio")]
+async fn run_blocking_cancellable<T: Send + 'static>(
+    work: impl FnOnce(CancelToken) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let permit = crate::limits::ASYNC_PIPELINES.acquire().await;
+    let token = CancelToken::new();
+    let mut guard = CancelOnDrop::new(token.clone());
+    // Held by the work rather than this future so the concurrency slot is
+    // released only once libvips has finished aborting and freed its buffers.
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work(token)
+    })
+    .await;
+    guard.disarm();
+    result.map_err(|error| SharpError::TaskFailed(error.to_string()))?
 }

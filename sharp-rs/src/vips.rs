@@ -5,9 +5,10 @@ use crate::error::{Result, SharpError};
 use sharp_rs_sys::*;
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::marker::PhantomData;
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Terminates the variable argument list of a libvips call.
 const END: *const c_char = null();
@@ -259,6 +260,121 @@ impl Source {
     }
 }
 
+/// Why an in-flight pipeline was stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CancelReason {
+    #[cfg_attr(not(feature = "tokio"), allow(dead_code))]
+    Cancelled,
+    TimedOut,
+}
+
+impl CancelReason {
+    pub(crate) fn into_error(self) -> SharpError {
+        match self {
+            Self::Cancelled => SharpError::Cancelled,
+            Self::TimedOut => SharpError::TimedOut,
+        }
+    }
+}
+
+struct ActiveState {
+    reason: Option<CancelReason>,
+    /// Raw pointer to the `VipsImage` currently being evaluated on the worker
+    /// thread. Cleared by [`KillGuard::drop`] before `Image::drop` calls
+    /// `g_object_unref`, so it is always live while `Some`.
+    image: Option<*mut VipsImage>,
+}
+
+// SAFETY: `image` is only passed to `vips_image_set_kill` while the mutex is
+// held and while the worker thread's `KillGuard` is alive (which borrows
+// `&Image`, guaranteeing `g_object_unref` cannot run until `KillGuard::drop`
+// acquires the mutex and clears `image` to `None`). libvips explicitly permits
+// calling `vips_image_set_kill` from another thread to abort evaluation.
+unsafe impl Send for ActiveState {}
+
+/// Thread-safe handle that can abort an in-flight `libvips` evaluation.
+#[derive(Clone)]
+pub(crate) struct CancelToken {
+    state: Arc<Mutex<ActiveState>>,
+}
+
+impl CancelToken {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(ActiveState {
+                reason: None,
+                image: None,
+            })),
+        }
+    }
+
+    /// Marks the token cancelled with `reason` and, if a `VipsImage` is
+    /// currently evaluating, signals `libvips` to abort it immediately.
+    pub(crate) fn cancel(&self, reason: CancelReason) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.reason.is_none() {
+            state.reason = Some(reason);
+        }
+        if let Some(ptr) = state.image {
+            // SAFETY: Holding the mutex prevents `KillGuard::drop` from
+            // completing, which in turn prevents `Image::drop` from calling
+            // `g_object_unref` on `ptr`.
+            unsafe { vips_image_set_kill(ptr, 1) };
+        }
+    }
+
+    /// Returns the cancellation error if this token has already been triggered.
+    pub(crate) fn check(&self) -> Result<()> {
+        match self.reason() {
+            Some(reason) => Err(reason.into_error()),
+            None => Ok(()),
+        }
+    }
+
+    /// Returns the cancellation reason, if any.
+    pub(crate) fn reason(&self) -> Option<CancelReason> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reason
+    }
+
+    /// Registers `image` as the active target for `vips_image_set_kill` until
+    /// the returned [`KillGuard`] is dropped.
+    fn attach<'a>(&self, image: &'a Image) -> Result<KillGuard<'a>> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(reason) = state.reason {
+            return Err(reason.into_error());
+        }
+        // Enable progress propagation on the worker thread before evaluation
+        // begins so `vips_image_set_kill` propagates to upstream operations.
+        unsafe { vips_image_set_progress(image.ptr, 1) };
+        state.image = Some(image.ptr);
+        Ok(KillGuard {
+            token: self.clone(),
+            _image: PhantomData,
+        })
+    }
+}
+
+/// RAII guard that unregisters a `VipsImage` from its [`CancelToken`] before
+/// the `Image` can be dropped.
+struct KillGuard<'a> {
+    token: CancelToken,
+    _image: PhantomData<&'a Image>,
+}
+
+impl Drop for KillGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .token
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.image = None;
+    }
+}
+
 /// An owned reference to a libvips image. Images are never shared between
 /// threads: each pipeline is built and dropped inside one blocking call.
 pub(crate) struct Image {
@@ -292,9 +408,17 @@ impl Image {
     }
 
     /// Decodes the whole image into memory, which allows random access to it.
-    pub(crate) fn copy_memory(&self) -> Result<Self> {
+    pub(crate) fn copy_memory(&self, cancel: Option<&CancelToken>) -> Result<Self> {
+        let _guard = match cancel {
+            Some(token) => Some(token.attach(self)?),
+            None => None,
+        };
         let ptr = unsafe { vips_image_copy_memory(self.ptr) };
         if ptr.is_null() {
+            if let Some(reason) = cancel.and_then(CancelToken::reason) {
+                clear_errors();
+                return Err(reason.into_error());
+            }
             return Err(vips_error("decode"));
         }
         Ok(Self { ptr })
@@ -654,7 +778,15 @@ impl Image {
 
     /// Encodes to a libvips save string such as `.jpg[Q=80]`. Pixels are computed as
     /// they're written, so this is also where decoding and resizing failures appear.
-    pub(crate) fn encode(&self, save_string: &CStr) -> Result<Vec<u8>> {
+    pub(crate) fn encode(
+        &self,
+        save_string: &CStr,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Vec<u8>> {
+        let _guard = match cancel {
+            Some(token) => Some(token.attach(self)?),
+            None => None,
+        };
         let mut buffer: *mut c_void = null_mut();
         let mut length = 0;
         unsafe {
@@ -666,6 +798,13 @@ impl Image {
                 END,
             );
             if status != 0 || buffer.is_null() {
+                if !buffer.is_null() {
+                    g_free(buffer);
+                }
+                if let Some(reason) = cancel.and_then(CancelToken::reason) {
+                    clear_errors();
+                    return Err(reason.into_error());
+                }
                 return Err(vips_error("process"));
             }
             let bytes = std::slice::from_raw_parts(buffer as *const u8, length).to_vec();
