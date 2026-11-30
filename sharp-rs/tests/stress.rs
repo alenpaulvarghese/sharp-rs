@@ -1680,23 +1680,34 @@ isolated! {
             );
         };
 
+        let wait_for_tracked_zero = || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let state = unsafe {
+                    (
+                        sharp_rs_sys::vips_tracked_get_allocs(),
+                        sharp_rs_sys::vips_tracked_get_mem(),
+                    )
+                };
+                if state == (0, 0) || Instant::now() >= deadline {
+                    return state;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
         // One round first so libvips initializes its worker pool and any lazy
         // blur/conv buffers before we snapshot the baseline.
         run_timed_out();
         let objects = live_objects();
-        let (allocations, bytes) = unsafe {
-            (
-                sharp_rs_sys::vips_tracked_get_allocs(),
-                sharp_rs_sys::vips_tracked_get_mem(),
-            )
-        };
+        let (allocations, bytes) = wait_for_tracked_zero();
 
         for _ in 0..5 {
             run_timed_out();
         }
 
-        // Flush libvips' worker threadpool with a tiny normal pipeline so any
-        // worker-local tile buffer cache from an aborted sink is reclaimed.
+        // Flush libvips' worker threadpool with a tiny normal pipeline and allow
+        // any aborted sink background thread to finish unwinding its buffers.
         let _ = Sharp::from_bytes(solid_png(16, 16))
             .resize(8, 8)
             .png()
@@ -1704,12 +1715,7 @@ isolated! {
             .unwrap();
 
         assert_eq!(live_objects(), objects, "libvips objects leaked after timeout");
-        let (allocations_after, bytes_after) = unsafe {
-            (
-                sharp_rs_sys::vips_tracked_get_allocs(),
-                sharp_rs_sys::vips_tracked_get_mem(),
-            )
-        };
+        let (allocations_after, bytes_after) = wait_for_tracked_zero();
         assert_eq!(
             (allocations_after, bytes_after),
             (allocations, bytes),
