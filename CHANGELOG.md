@@ -2,7 +2,7 @@
 
 All notable changes to `sharp-rs` and `sharp-rs-sys` are documented in this file.
 
-## [Unreleased]
+## [0.3.0] - 2026-11-30
 
 ### Added
 

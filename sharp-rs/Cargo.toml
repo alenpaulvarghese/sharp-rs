@@ -1,6 +1,6 @@
 [package]
 name = "sharp-rs"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "High-performance image processing powered by libvips, with an API modelled on Node's sharp"
 license = "Apache-2.0"
@@ -13,7 +13,7 @@ categories = ["multimedia::images", "api-bindings"]
 include = ["src/**", "examples/**", "Cargo.toml", "LICENSE"]
 
 [dependencies]
-sharp-rs-sys = { path = "../sharp-rs-sys", version = "0.2.0", default-features = false }
+sharp-rs-sys = { path = "../sharp-rs-sys", version = "0.3.0", default-features = false }
 tokio = { version = "1.35", features = ["rt", "sync"], optional = true }
 
 [dev-dependencies]
