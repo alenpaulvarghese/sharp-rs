@@ -852,6 +852,25 @@ fn run_every_path(cases: &[Case]) {
 // Leaks
 // ---------------------------------------------------------------------------
 
+/// Polls `vips_tracked_get_allocs` / `vips_tracked_get_mem` briefly so an
+/// aborted `vips_sink_disc` background worker thread can finish unwinding its
+/// tile buffers before we assert zero leaks.
+fn wait_for_tracked_allocs() -> (i32, usize) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let state = unsafe {
+            (
+                sharp_rs_sys::vips_tracked_get_allocs(),
+                sharp_rs_sys::vips_tracked_get_mem(),
+            )
+        };
+        if state == (0, 0) || Instant::now() >= deadline {
+            return state;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 isolated! {
     fn no_libvips_object_or_pixel_buffer_survives_any_pipeline_path() {
         set_concurrency(2).unwrap();
@@ -859,13 +878,13 @@ isolated! {
         // One round first: it initialises libvips and anything it creates lazily.
         run_every_path(&cases);
         let objects = live_objects();
-        let (allocations, bytes) = unsafe { (sharp_rs_sys::vips_tracked_get_allocs(), sharp_rs_sys::vips_tracked_get_mem()) };
+        let (allocations, bytes) = wait_for_tracked_allocs();
 
         for _ in 0..6 {
             run_every_path(&cases);
         }
         assert_eq!(live_objects(), objects, "libvips objects (images, sources, ...) were leaked");
-        let (allocations_after, bytes_after) = unsafe { (sharp_rs_sys::vips_tracked_get_allocs(), sharp_rs_sys::vips_tracked_get_mem()) };
+        let (allocations_after, bytes_after) = wait_for_tracked_allocs();
         assert_eq!((allocations_after, bytes_after), (allocations, bytes), "libvips pixel buffers were leaked");
         report!("live objects after 7 rounds of {} paths: {:?}", cases.len(), objects);
     }
@@ -1680,27 +1699,11 @@ isolated! {
             );
         };
 
-        let wait_for_tracked_zero = || {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                let state = unsafe {
-                    (
-                        sharp_rs_sys::vips_tracked_get_allocs(),
-                        sharp_rs_sys::vips_tracked_get_mem(),
-                    )
-                };
-                if state == (0, 0) || Instant::now() >= deadline {
-                    return state;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
-
         // One round first so libvips initializes its worker pool and any lazy
         // blur/conv buffers before we snapshot the baseline.
         run_timed_out();
         let objects = live_objects();
-        let (allocations, bytes) = wait_for_tracked_zero();
+        let (allocations, bytes) = wait_for_tracked_allocs();
 
         for _ in 0..5 {
             run_timed_out();
@@ -1715,7 +1718,7 @@ isolated! {
             .unwrap();
 
         assert_eq!(live_objects(), objects, "libvips objects leaked after timeout");
-        let (allocations_after, bytes_after) = wait_for_tracked_zero();
+        let (allocations_after, bytes_after) = wait_for_tracked_allocs();
         assert_eq!(
             (allocations_after, bytes_after),
             (allocations, bytes),
