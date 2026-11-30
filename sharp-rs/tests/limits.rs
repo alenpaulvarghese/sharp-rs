@@ -3,7 +3,7 @@
 mod common;
 
 use common::solid_png;
-use sharp_rs::{set_concurrency, set_max_pipelines, Sharp};
+use sharp_rs::{Sharp, set_concurrency, set_max_pipelines};
 
 #[test]
 fn pipelines_finish_at_any_limit_and_thread_count() {

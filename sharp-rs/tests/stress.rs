@@ -16,11 +16,11 @@ mod common;
 
 use common::{fixture, png_bomb, rgb_png, rgba_png, solid_png, temp_path};
 use sharp_rs::{
-    set_concurrency, set_max_pipelines, Angle, BlendMode, Color, FailOn, Fit, Gravity, Overlay,
-    Sharp, SharpError,
+    Angle, BlendMode, Color, FailOn, Fit, Gravity, Overlay, Sharp, SharpError, set_concurrency,
+    set_max_pipelines,
 };
-use std::collections::{hash_map::DefaultHasher, BTreeMap};
-use std::ffi::{c_char, c_void, CStr};
+use std::collections::{BTreeMap, hash_map::DefaultHasher};
+use std::ffi::{CStr, c_char, c_void};
 use std::hash::{Hash, Hasher};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -346,7 +346,7 @@ async fn application_job_runs_within(ms: u64) -> bool {
 
 type MapFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void;
 
-extern "C" {
+unsafe extern "C" {
     fn vips_object_map(function: MapFn, a: *mut c_void, b: *mut c_void) -> *mut c_void;
     fn g_type_name_from_instance(instance: *mut c_void) -> *const c_char;
     fn vips_error_buffer() -> *const c_char;
@@ -358,12 +358,14 @@ unsafe extern "C" fn tally(
     counts: *mut c_void,
     _: *mut c_void,
 ) -> *mut c_void {
-    let counts = &mut *(counts as *mut BTreeMap<String, usize>);
-    let name = CStr::from_ptr(g_type_name_from_instance(object))
-        .to_string_lossy()
-        .into_owned();
-    *counts.entry(name).or_default() += 1;
-    std::ptr::null_mut()
+    unsafe {
+        let counts = &mut *(counts as *mut BTreeMap<String, usize>);
+        let name = CStr::from_ptr(g_type_name_from_instance(object))
+            .to_string_lossy()
+            .into_owned();
+        *counts.entry(name).or_default() += 1;
+        std::ptr::null_mut()
+    }
 }
 
 /// How many libvips objects (images, sources, operations, ...) are alive, by type.
@@ -392,7 +394,7 @@ fn heap_in_use() -> Option<usize> {
             max_size_in_use: usize,
             size_allocated: usize,
         }
-        extern "C" {
+        unsafe extern "C" {
             fn malloc_zone_statistics(zone: *mut c_void, statistics: *mut Statistics);
         }
         let mut statistics = Statistics {
@@ -419,7 +421,7 @@ fn heap_in_use() -> Option<usize> {
             fordblks: usize,
             keepcost: usize,
         }
-        extern "C" {
+        unsafe extern "C" {
             fn mallinfo2() -> Info;
         }
         let info = unsafe { mallinfo2() };
@@ -1258,7 +1260,11 @@ fn hammer_error_buffer(threads: usize, rounds: usize) -> (usize, usize) {
         handle.join().unwrap();
     }
 
-    assert_eq!(wrong.load(Ordering::SeqCst), 0, "a pipeline succeeded when it should fail, failed when it should succeed, or blamed the wrong operation");
+    assert_eq!(
+        wrong.load(Ordering::SeqCst),
+        0,
+        "a pipeline succeeded when it should fail, failed when it should succeed, or blamed the wrong operation"
+    );
     let (mut failures, mut corrupted) = (0, 0);
     for (index, (name, _, _)) in FAILURES.iter().enumerate() {
         let tally = &tallies[index];
@@ -1272,7 +1278,10 @@ fn hammer_error_buffer(threads: usize, rounds: usize) -> (usize, usize) {
         failures += runs;
         corrupted += runs - right;
     }
-    report!("{threads} threads: {corrupted} of {failures} failure messages were missing or not their own ({:.1}%)", 100.0 * corrupted as f64 / failures.max(1) as f64);
+    report!(
+        "{threads} threads: {corrupted} of {failures} failure messages were missing or not their own ({:.1}%)",
+        100.0 * corrupted as f64 / failures.max(1) as f64
+    );
     (failures, corrupted)
 }
 

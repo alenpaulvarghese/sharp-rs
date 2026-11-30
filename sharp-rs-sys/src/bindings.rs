@@ -170,7 +170,7 @@ pub const VIPS_BLEND_MODE_DIFFERENCE: ::std::os::raw::c_int = 23;
 /// `VipsBlendMode` constant for exclusion blending.
 pub const VIPS_BLEND_MODE_EXCLUSION: ::std::os::raw::c_int = 24;
 
-extern "C" {
+unsafe extern "C" {
     /// Decrements the reference count of a `GObject` and frees it when it reaches zero.
     ///
     /// # Safety

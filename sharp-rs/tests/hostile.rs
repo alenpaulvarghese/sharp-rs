@@ -600,7 +600,7 @@ fn hostile_child_entry() {
 mod child {
     use super::*;
 
-    extern "C" {
+    unsafe extern "C" {
         fn setrlimit(resource: i32, limit: *const [u64; 2]) -> i32;
         fn signal(signal: i32, handler: usize) -> usize;
         fn getrusage(who: i32, usage: *mut [i64; 18]) -> i32;
@@ -1396,10 +1396,12 @@ mod header_lies {
     #[test]
     fn pixel_limit_boundary_is_exact() {
         let png = solid_png(100, 100);
-        assert!(Sharp::from_bytes(png.clone())
-            .limit_input_pixels(10_000)
-            .to_vec()
-            .is_ok());
+        assert!(
+            Sharp::from_bytes(png.clone())
+                .limit_input_pixels(10_000)
+                .to_vec()
+                .is_ok()
+        );
         match Sharp::from_bytes(png).limit_input_pixels(9_999).to_vec() {
             Err(SharpError::InputTooLarge {
                 pixels: 10_000,
@@ -1542,7 +1544,10 @@ mod pixel_limit {
         .run();
         outcome.assert_survived();
         let verdict = outcome.only();
-        assert!(!verdict.ok, "a 10,000 pixel SVG was rendered at 36,000,000 pixels with a limit of 20,000: {verdict:?}");
+        assert!(
+            !verdict.ok,
+            "a 10,000 pixel SVG was rendered at 36,000,000 pixels with a limit of 20,000: {verdict:?}"
+        );
         assert_eq!(verdict.kind, "InputTooLarge");
     }
 }
@@ -2115,7 +2120,7 @@ mod svg_resource_attacks {
 mod paths {
     use super::*;
 
-    extern "C" {
+    unsafe extern "C" {
         fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32;
         fn geteuid() -> u32;
     }
@@ -2335,7 +2340,7 @@ mod to_file {
     use super::*;
 
     fn is_root() -> bool {
-        extern "C" {
+        unsafe extern "C" {
             fn geteuid() -> u32;
         }
         unsafe { geteuid() == 0 }

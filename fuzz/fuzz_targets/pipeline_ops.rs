@@ -14,7 +14,7 @@
 #![no_main]
 
 use arbitrary::Arbitrary;
-use libfuzzer_sys::{fuzz_target, Corpus};
+use libfuzzer_sys::{Corpus, fuzz_target};
 use sharp_rs::{Angle, Color, FailOn, Fit, Format, Sharp, SharpError};
 use sharp_rs_fuzz::headers;
 use sharp_rs_fuzz::model::{self, Expect, Scenario, Step};
@@ -170,11 +170,7 @@ fn fail_on(arg: FailArg) -> FailOn {
 
 /// Most quality values are valid, some are deliberately not.
 fn quality(raw: u8) -> u8 {
-    if raw % 8 == 0 {
-        raw
-    } else {
-        1 + raw % 100
-    }
+    if raw % 8 == 0 { raw } else { 1 + raw % 100 }
 }
 
 /// Position `fraction` of the way from 0 to `max` (inclusive).

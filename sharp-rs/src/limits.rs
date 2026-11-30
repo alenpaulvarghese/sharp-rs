@@ -190,8 +190,8 @@ pub fn set_max_pipelines(limit: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn peak_active(gate: Arc<Gate>, threads: usize) -> usize {
         let active = Arc::new(AtomicUsize::new(0));

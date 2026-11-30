@@ -210,10 +210,10 @@ mod bundled {
     fn fetch(package: &str, sha256: &str, cache_dir: &Path) -> Vec<u8> {
         let file_name = format!("{package}-{VERSION}.tgz");
         let cached = cache_dir.join(&file_name);
-        if let Ok(bytes) = fs::read(&cached) {
-            if hex_sha256(&bytes) == sha256 {
-                return bytes;
-            }
+        if let Ok(bytes) = fs::read(&cached)
+            && hex_sha256(&bytes) == sha256
+        {
+            return bytes;
         }
 
         let url = format!("https://registry.npmjs.org/@img/{package}/-/{file_name}");

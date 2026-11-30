@@ -4,7 +4,7 @@
 use crate::error::{Result, SharpError};
 use sharp_rs_sys::*;
 use std::cell::RefCell;
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -26,13 +26,15 @@ unsafe extern "C" fn remember_log_message(
     message: *const c_char,
     _user_data: *mut c_void,
 ) {
-    // Lower levels are routine, such as "threadpool completed", and explain nothing.
-    if message.is_null() || level & (G_LOG_LEVEL_WARNING | G_LOG_LEVEL_CRITICAL) == 0 {
-        return;
+    unsafe {
+        // Lower levels are routine, such as "threadpool completed", and explain nothing.
+        if message.is_null() || level & (G_LOG_LEVEL_WARNING | G_LOG_LEVEL_CRITICAL) == 0 {
+            return;
+        }
+        let message = CStr::from_ptr(message).to_string_lossy().into_owned();
+        // `try_with` because this can be called while a thread is shutting down.
+        let _ = LAST_LOG_MESSAGE.try_with(|last| *last.borrow_mut() = Some(message));
     }
-    let message = CStr::from_ptr(message).to_string_lossy().into_owned();
-    // `try_with` because this can be called while a thread is shutting down.
-    let _ = LAST_LOG_MESSAGE.try_with(|last| *last.borrow_mut() = Some(message));
 }
 
 fn init() -> Result<()> {
@@ -129,7 +131,7 @@ pub(crate) fn with_vips<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
 pub(crate) fn release_freed_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        extern "C" {
+        unsafe extern "C" {
             fn malloc_trim(pad: usize) -> c_int;
         }
         unsafe { malloc_trim(0) };
@@ -202,8 +204,10 @@ impl CustomReadState {
 }
 
 unsafe extern "C" fn drop_custom_read_state(data: *mut c_void, _closure: *mut c_void) {
-    if !data.is_null() {
-        drop(Arc::from_raw(data as *const Mutex<CustomReadState>));
+    unsafe {
+        if !data.is_null() {
+            drop(Arc::from_raw(data as *const Mutex<CustomReadState>));
+        }
     }
 }
 
@@ -213,43 +217,45 @@ unsafe extern "C" fn custom_source_read(
     length: gint64,
     user_data: *mut c_void,
 ) -> gint64 {
-    if length <= 0 {
-        return 0;
-    }
-    if buffer.is_null() || user_data.is_null() {
-        return -1;
-    }
-    let state = &*(user_data as *const Mutex<CustomReadState>);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
-        if guard.error.is_some() {
+    unsafe {
+        if length <= 0 {
+            return 0;
+        }
+        if buffer.is_null() || user_data.is_null() {
             return -1;
         }
-        let Ok(len) = usize::try_from(length) else {
-            guard.set_error(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "read length exceeds usize",
-            ));
-            return -1;
-        };
-        let slice = std::slice::from_raw_parts_mut(buffer as *mut u8, len);
-        loop {
-            match guard.reader.read(slice) {
-                Ok(n) => return n as gint64,
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(err) => {
-                    guard.set_error(err);
-                    return -1;
+        let state = &*(user_data as *const Mutex<CustomReadState>);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.error.is_some() {
+                return -1;
+            }
+            let Ok(len) = usize::try_from(length) else {
+                guard.set_error(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "read length exceeds usize",
+                ));
+                return -1;
+            };
+            let slice = std::slice::from_raw_parts_mut(buffer as *mut u8, len);
+            loop {
+                match guard.reader.read(slice) {
+                    Ok(n) => return n as gint64,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        guard.set_error(err);
+                        return -1;
+                    }
                 }
             }
-        }
-    }));
-    match result {
-        Ok(n) => n,
-        Err(_) => {
-            let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.set_error(std::io::Error::other("input reader panicked"));
-            -1
+        }));
+        match result {
+            Ok(n) => n,
+            Err(_) => {
+                let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.set_error(std::io::Error::other("input reader panicked"));
+                -1
+            }
         }
     }
 }
@@ -1018,36 +1024,38 @@ unsafe extern "C" fn custom_target_write(
     length: gint64,
     user_data: *mut c_void,
 ) -> gint64 {
-    if length <= 0 {
-        return 0;
-    }
-    if data.is_null() || user_data.is_null() {
-        return -1;
-    }
-    let state = &mut *(user_data as *mut CustomWriteState<'_>);
-    if state.error.is_some() {
-        return -1;
-    }
-    let Ok(len) = usize::try_from(length) else {
-        state.set_error(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "write length exceeds usize",
-        ));
-        return -1;
-    };
-    let slice = std::slice::from_raw_parts(data as *const u8, len);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        state.writer.write_all(slice)
-    }));
-    match result {
-        Ok(Ok(())) => length,
-        Ok(Err(err)) => {
-            state.set_error(err);
-            -1
+    unsafe {
+        if length <= 0 {
+            return 0;
         }
-        Err(_) => {
-            state.set_error(std::io::Error::other("output writer panicked"));
-            -1
+        if data.is_null() || user_data.is_null() {
+            return -1;
+        }
+        let state = &mut *(user_data as *mut CustomWriteState<'_>);
+        if state.error.is_some() {
+            return -1;
+        }
+        let Ok(len) = usize::try_from(length) else {
+            state.set_error(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "write length exceeds usize",
+            ));
+            return -1;
+        };
+        let slice = std::slice::from_raw_parts(data as *const u8, len);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.writer.write_all(slice)
+        }));
+        match result {
+            Ok(Ok(())) => length,
+            Ok(Err(err)) => {
+                state.set_error(err);
+                -1
+            }
+            Err(_) => {
+                state.set_error(std::io::Error::other("output writer panicked"));
+                -1
+            }
         }
     }
 }
@@ -1056,23 +1064,26 @@ unsafe extern "C" fn custom_target_end(
     _target: *mut VipsTargetCustom,
     user_data: *mut c_void,
 ) -> c_int {
-    if user_data.is_null() {
-        return -1;
-    }
-    let state = &mut *(user_data as *mut CustomWriteState<'_>);
-    if state.error.is_some() {
-        return -1;
-    }
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| state.writer.flush()));
-    match result {
-        Ok(Ok(())) => 0,
-        Ok(Err(err)) => {
-            state.set_error(err);
-            -1
+    unsafe {
+        if user_data.is_null() {
+            return -1;
         }
-        Err(_) => {
-            state.set_error(std::io::Error::other("output writer panicked on flush"));
-            -1
+        let state = &mut *(user_data as *mut CustomWriteState<'_>);
+        if state.error.is_some() {
+            return -1;
+        }
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| state.writer.flush()));
+        match result {
+            Ok(Ok(())) => 0,
+            Ok(Err(err)) => {
+                state.set_error(err);
+                -1
+            }
+            Err(_) => {
+                state.set_error(std::io::Error::other("output writer panicked on flush"));
+                -1
+            }
         }
     }
 }

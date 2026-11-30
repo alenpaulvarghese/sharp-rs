@@ -3,5 +3,5 @@ members = [
     "sharp-rs-sys",
     "sharp-rs",
 ]
-resolver = "2"
+resolver = "3"
 exclude = ["fuzz", "bench"]

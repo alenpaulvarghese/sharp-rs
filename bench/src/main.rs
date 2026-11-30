@@ -3,7 +3,7 @@
 //!
 //! Usage: sharp-rs-bench <sharp-rs|image-rs> <scenario> <image directory>
 
-use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage};
+use image::{DynamicImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
 use sharp_rs::{Angle, Format, Sharp};
 use std::{path::Path, sync::Arc, time::Instant};
 

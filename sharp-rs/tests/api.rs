@@ -309,11 +309,13 @@ mod output {
     #[test]
     fn writes_each_format() {
         let source = || Sharp::from_bytes(solid_png(16, 16));
-        assert!(source()
-            .jpeg()
-            .to_vec()
-            .unwrap()
-            .starts_with(&[0xff, 0xd8, 0xff]));
+        assert!(
+            source()
+                .jpeg()
+                .to_vec()
+                .unwrap()
+                .starts_with(&[0xff, 0xd8, 0xff])
+        );
         assert!(source().png().to_vec().unwrap().starts_with(b"\x89PNG"));
         let webp = source().webp().to_vec().unwrap();
         assert!(webp.starts_with(b"RIFF") && &webp[8..12] == b"WEBP");
@@ -351,10 +353,12 @@ mod output {
             message.contains("gif") && message.contains(".png()"),
             "{message}"
         );
-        assert!(Sharp::from_path(fixture("animated.gif"))
-            .png()
-            .to_vec()
-            .is_ok());
+        assert!(
+            Sharp::from_path(fixture("animated.gif"))
+                .png()
+                .to_vec()
+                .is_ok()
+        );
     }
 
     #[test]
@@ -531,10 +535,12 @@ mod output {
         std::fs::write(&target, b"old").unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
         Sharp::from_bytes(solid_png(8, 8)).to_file(&link).unwrap();
-        assert!(std::fs::symlink_metadata(&link)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(Sharp::from_path(&target).metadata().unwrap().width, 8);
     }
 
@@ -748,11 +754,13 @@ mod input {
 
     #[test]
     fn allow_svg_does_not_affect_other_formats() {
-        assert!(Sharp::from_bytes(solid_png(8, 8))
-            .allow_svg()
-            .png()
-            .to_vec()
-            .is_ok());
+        assert!(
+            Sharp::from_bytes(solid_png(8, 8))
+                .allow_svg()
+                .png()
+                .to_vec()
+                .is_ok()
+        );
     }
 
     #[test]
@@ -957,11 +965,13 @@ mod memory {
 
     #[test]
     fn accepts_inputs_exactly_at_the_pixel_limit() {
-        assert!(Sharp::from_bytes(solid_png(8, 8))
-            .limit_input_pixels(64)
-            .png()
-            .to_vec()
-            .is_ok());
+        assert!(
+            Sharp::from_bytes(solid_png(8, 8))
+                .limit_input_pixels(64)
+                .png()
+                .to_vec()
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1597,13 +1607,13 @@ mod streaming {
 
     impl Read for ChunkedReader {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if let Some(limit) = self.fail_after {
-                if self.pos >= limit {
-                    return Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "simulated mid-stream read error",
-                    ));
-                }
+            if let Some(limit) = self.fail_after
+                && self.pos >= limit
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "simulated mid-stream read error",
+                ));
             }
             let remaining = &self.data[self.pos..];
             if remaining.is_empty() {
@@ -1830,13 +1840,13 @@ mod streaming {
                 data: &[u8],
             ) -> Poll<io::Result<usize>> {
                 let mut guard = self.buf.lock().unwrap();
-                if let Some(limit) = self.fail_after {
-                    if guard.len() + data.len() > limit {
-                        return Poll::Ready(Err(io::Error::new(
-                            io::ErrorKind::BrokenPipe,
-                            "simulated async write error",
-                        )));
-                    }
+                if let Some(limit) = self.fail_after
+                    && guard.len() + data.len() > limit
+                {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "simulated async write error",
+                    )));
                 }
                 guard.extend_from_slice(data);
                 Poll::Ready(Ok(data.len()))

@@ -1,13 +1,13 @@
 //! Turns a [`Sharp`] builder into libvips calls. The order of steps and the
 //! sizing rules follow Node's `sharp`.
 
+use crate::Metadata;
 use crate::error::{Result, SharpError};
 use crate::limits::acquire_pipeline;
 use crate::sharp::{Angle, Color, Fit, Format, Input, Op, Overlay, Resize, Sharp};
 use crate::vips::{
-    clear_errors, release_freed_memory, with_vips, CancelReason, CancelToken, Image, Source,
+    CancelReason, CancelToken, Image, Source, clear_errors, release_freed_memory, with_vips,
 };
-use crate::Metadata;
 use std::ffi::{CStr, CString};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -459,12 +459,12 @@ fn validate(sharp: &Sharp) -> Result<()> {
                 }
             }
             Op::Composite(overlay) => {
-                if let Some(opacity) = overlay.opacity {
-                    if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
-                        return invalid(format!(
-                            "overlay opacity must be between 0.0 and 1.0, got {opacity}"
-                        ));
-                    }
+                if let Some(opacity) = overlay.opacity
+                    && (!opacity.is_finite() || !(0.0..=1.0).contains(&opacity))
+                {
+                    return invalid(format!(
+                        "overlay opacity must be between 0.0 and 1.0, got {opacity}"
+                    ));
                 }
             }
             Op::Rotate(_) | Op::Flip | Op::Flop | Op::Grayscale | Op::Negate => {}
@@ -473,15 +473,15 @@ fn validate(sharp: &Sharp) -> Result<()> {
 
     prepare_exif(&sharp.exif)?;
 
-    if let Some(quality) = sharp.quality {
-        if !(1..=100).contains(&quality) {
-            return invalid(format!("quality must be between 1 and 100, got {quality}"));
-        }
+    if let Some(quality) = sharp.quality
+        && !(1..=100).contains(&quality)
+    {
+        return invalid(format!("quality must be between 1 and 100, got {quality}"));
     }
-    if let Some(timeout) = sharp.timeout {
-        if timeout.is_zero() {
-            return invalid("timeout must be greater than zero".to_string());
-        }
+    if let Some(timeout) = sharp.timeout
+        && timeout.is_zero()
+    {
+        return invalid("timeout must be greater than zero".to_string());
     }
     Ok(())
 }
@@ -734,10 +734,10 @@ fn apply_composite(
     let ov = Image::load(&source, &CString::new(options).expect("no NUL bytes"))?;
     check_input_limits(&ov, sharp)?;
     let mut ov = to_working_colourspace(ov)?.into_srgb()?;
-    if let Some(opacity) = overlay.opacity {
-        if opacity < 1.0 {
-            ov = ov.with_opacity(opacity)?;
-        }
+    if let Some(opacity) = overlay.opacity
+        && opacity < 1.0
+    {
+        ov = ov.with_opacity(opacity)?;
     }
 
     stream.image = stream.image.into_srgb()?;
