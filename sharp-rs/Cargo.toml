@@ -21,7 +21,15 @@ png = "0.18"
 tokio = { version = "1.35", features = ["rt", "macros"] }
 
 [[example]]
+name = "cancellation"
+required-features = ["tokio"]
+
+[[example]]
 name = "srcset"
+required-features = ["tokio"]
+
+[[example]]
+name = "streaming"
 required-features = ["tokio"]
 
 [[example]]

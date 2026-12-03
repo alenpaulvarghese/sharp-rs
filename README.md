@@ -35,6 +35,27 @@ let bytes = Sharp::from_path("input.jpg")
 
 Output keeps sharp's defaults: 8-bit sRGB with metadata stripped, and the same encoder settings.
 
+### Streaming I/O & cancellation
+
+Stream directly from `Read`/`AsyncRead` to `Write`/`AsyncWrite` without buffering the whole output in memory, and set a `timeout` (or drop a running async future) to abort `libvips` cooperatively:
+
+```rust
+use sharp_rs::{Fit, Sharp};
+use std::time::Duration;
+
+Sharp::from_async_reader(request_body)
+    .limit_input_pixels(40_000_000)
+    .auto_orient()
+    .resize(1600, 1600)
+    .fit(Fit::Inside)
+    .timeout(Duration::from_secs(5))
+    .webp()
+    .to_async_writer(response_writer)
+    .await?;
+```
+
+More runnable examples live in [`sharp-rs/examples/`](sharp-rs/examples) (`thumbnail`, `upload`, `srcset`, `streaming`, `cancellation`, `watermark`).
+
 ### Differences from sharp
 
 - **Operations run in the order you call them**, apart from `auto_orient`, which always runs first. In sharp, `flip` and `flop` always happen before rotation, so `.rotate(90).flip()` gives a different image. Call `.flip().rotate(Angle::D90)` for sharp's result.
