@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "sharp-rs"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "png",
  "sharp-rs-sys",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "sharp-rs-sys"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "pkg-config",

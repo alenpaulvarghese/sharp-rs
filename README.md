@@ -114,7 +114,7 @@ let bytes = Sharp::from_bytes(upload)
 
 ```toml
 [dependencies]
-sharp-rs = "0.3"
+sharp-rs = "0.4"
 ```
 
 `cargo build` doesn't need libvips installed. It looks for libvips in this order:
