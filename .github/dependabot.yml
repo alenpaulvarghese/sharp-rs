@@ -8,3 +8,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # dtolnay/rust-toolchain uses branch/tag names for Rust versions (including
+      # future unreleased ones like 1.120), which must stay pinned to our MSRV.
+      - dependency-name: "dtolnay/rust-toolchain"
