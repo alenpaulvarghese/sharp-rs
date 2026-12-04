@@ -651,6 +651,28 @@ fn every_path() -> Vec<Case> {
         }),
     ));
     cases.push(case(
+        "rotate_angle, trim, extend, flatten, modulate",
+        false,
+        with!(rgba; {
+            Sharp::from_bytes(rgba.clone())
+                .resize(40, 40)
+                .extend(4, 4, 4, 4)
+                .trim(5.0)
+                .rotate_angle(30.0)
+                .modulate(1.1, 0.9, 15.0)
+                .flatten(Color::WHITE)
+                .png()
+                .to_vec()
+        }),
+    ));
+    cases.push(case("animated gif to webp", false, || {
+        Sharp::from_path(fixture("animated.gif"))
+            .animated()
+            .resize_width(16)
+            .webp()
+            .to_vec()
+    }));
+    cases.push(case(
         "blur, negate, grayscale (rgba premultiplied & band split)",
         false,
         with!(rgba; {

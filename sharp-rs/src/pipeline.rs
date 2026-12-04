@@ -185,7 +185,13 @@ fn run_with_encoder<T>(
         check_cancel(cancel_ref)?;
         let Opened { source, _svg_lock } = open(sharp)?;
         let result = (|| {
-            let base_options = load_options(sharp);
+            let mut base_options = load_options(sharp);
+            if sharp.animated
+                && let Ok(loader) = source.loader()
+                && matches!(format_name(&loader), "gif" | "webp")
+            {
+                base_options.push_str(",n=-1");
+            }
             let input = Image::load(
                 &source,
                 &CString::new(base_options.as_str()).expect("no NUL bytes"),
@@ -206,7 +212,8 @@ fn run_with_encoder<T>(
             // Non-seekable streams (VipsSourceCustom) cannot be rewound for a
             // second Image::load; libvips buffers the header for format detection
             // plus the first load, so skip the shrink-on-load reload here.
-            let input = if source.is_seekable() {
+            // Also skip reload for multi-page animations so frame heights stay aligned.
+            let input = if source.is_seekable() && !(sharp.animated && input.pages() > 1) {
                 match shrink_on_load_option(&input, orientation, sharp)? {
                     Some(shrink) => {
                         check_cancel(cancel_ref)?;
@@ -458,6 +465,45 @@ fn validate(sharp: &Sharp) -> Result<()> {
                     ));
                 }
             }
+            Op::RotateAngle(degrees) => {
+                if !degrees.is_finite() {
+                    return invalid(format!("rotation angle must be finite, got {degrees}"));
+                }
+            }
+            Op::Trim(threshold) => {
+                if !threshold.is_finite() || *threshold < 0.0 {
+                    return invalid(format!(
+                        "trim threshold must be finite and non-negative, got {threshold}"
+                    ));
+                }
+            }
+            Op::Extend {
+                top,
+                right,
+                bottom,
+                left,
+            } => {
+                check_coordinates(&[*top, *right, *bottom, *left])?;
+            }
+            Op::Modulate {
+                brightness,
+                saturation,
+                hue,
+            } => {
+                if !brightness.is_finite() || *brightness <= 0.0 {
+                    return invalid(format!(
+                        "modulate brightness must be finite and greater than zero, got {brightness}"
+                    ));
+                }
+                if !saturation.is_finite() || *saturation < 0.0 {
+                    return invalid(format!(
+                        "modulate saturation must be finite and non-negative, got {saturation}"
+                    ));
+                }
+                if !hue.is_finite() {
+                    return invalid(format!("modulate hue must be finite, got {hue}"));
+                }
+            }
             Op::Composite(overlay) => {
                 if let Some(opacity) = overlay.opacity
                     && (!opacity.is_finite() || !(0.0..=1.0).contains(&opacity))
@@ -467,7 +513,7 @@ fn validate(sharp: &Sharp) -> Result<()> {
                     ));
                 }
             }
-            Op::Rotate(_) | Op::Flip | Op::Flop | Op::Grayscale | Op::Negate => {}
+            Op::Rotate(_) | Op::Flip | Op::Flop | Op::Grayscale | Op::Negate | Op::Flatten(_) => {}
         }
     }
 
@@ -557,6 +603,12 @@ fn save_string(format: Format, quality: Option<u8>, sharp: &Sharp) -> Result<CSt
             ));
         }
         Format::Png => format!(".png[keep={keep}]"),
+        Format::Gif if quality.is_some() => {
+            return Err(SharpError::InvalidArgument(
+                "GIF is palette-based and has no quality setting".to_string(),
+            ));
+        }
+        Format::Gif => format!(".gif[keep={keep}]"),
     };
     Ok(CString::new(save_string).expect("save strings contain no NUL bytes"))
 }
@@ -593,11 +645,23 @@ fn shrink_on_load_option(
                 first_resize = Some(*resize);
                 break;
             }
-            Op::Extract { .. } | Op::Composite(_) | Op::Blur(_) | Op::Sharpen(_) => {
+            Op::Extract { .. }
+            | Op::Composite(_)
+            | Op::Blur(_)
+            | Op::Sharpen(_)
+            | Op::RotateAngle(_)
+            | Op::Trim(_)
+            | Op::Extend { .. } => {
                 return Ok(None);
             }
             Op::Rotate(Angle::D90 | Angle::D270) => axes_swapped = !axes_swapped,
-            Op::Rotate(Angle::D180) | Op::Flip | Op::Flop | Op::Grayscale | Op::Negate => {}
+            Op::Rotate(Angle::D180)
+            | Op::Flip
+            | Op::Flop
+            | Op::Grayscale
+            | Op::Negate
+            | Op::Flatten(_)
+            | Op::Modulate { .. } => {}
         }
     }
     let Some(resize) = first_resize else {
@@ -687,6 +751,22 @@ fn apply(
             stream.prepare_random_access(cancel)?;
             stream.image = stream.image.rotate(angle.to_vips())?;
         }
+        Op::RotateAngle(degrees) => {
+            let rem = degrees.rem_euclid(360.0);
+            if rem != 0.0 {
+                stream.prepare_random_access(cancel)?;
+                stream.image = if rem == 90.0 {
+                    stream.image.rotate(Angle::D90.to_vips())?
+                } else if rem == 180.0 {
+                    stream.image.rotate(Angle::D180.to_vips())?
+                } else if rem == 270.0 {
+                    stream.image.rotate(Angle::D270.to_vips())?
+                } else {
+                    let (img, colour) = apply_background(stream.image, sharp.background)?;
+                    img.rotate_angle(rem, &colour)?
+                };
+            }
+        }
         Op::Flip => {
             stream.prepare_random_access(cancel)?;
             stream.image = stream.image.flip_vertical()?;
@@ -711,6 +791,65 @@ fn apply(
         }
         Op::Negate => {
             stream.image = stream.image.negate()?;
+        }
+        Op::Trim(threshold) => {
+            stream.prepare_random_access(cancel)?;
+            let (left, top, width, height) = stream.image.find_trim(*threshold, None)?;
+            if width > 0
+                && height > 0
+                && (left != 0
+                    || top != 0
+                    || width != stream.image.width()
+                    || height != stream.image.height())
+            {
+                stream.image = stream.image.extract(left, top, width, height)?;
+            }
+        }
+        Op::Extend {
+            top,
+            right,
+            bottom,
+            left,
+        } => {
+            let new_w =
+                u64::from(stream.image.width() as u32) + u64::from(*left) + u64::from(*right);
+            let new_h =
+                u64::from(stream.image.height() as u32) + u64::from(*top) + u64::from(*bottom);
+            let (Ok(w), Ok(h)) = (i32::try_from(new_w), i32::try_from(new_h)) else {
+                return Err(SharpError::InvalidArgument(
+                    "extended dimensions exceed i32::MAX".to_string(),
+                ));
+            };
+            if sharp.limit_output_pixels > 0 && new_w * new_h > sharp.limit_output_pixels {
+                return Err(SharpError::OutputTooLarge {
+                    pixels: new_w * new_h,
+                    limit: sharp.limit_output_pixels,
+                });
+            }
+            let (img, colour) = apply_background(stream.image, sharp.background)?;
+            stream.image = img.embed(*left as i32, *top as i32, w, h, &colour)?;
+        }
+        Op::Flatten(background) => {
+            let multiplier = if stream.image.is_16_bit() { 256.0 } else { 1.0 };
+            let (r, g, b) = (
+                f64::from(background.r),
+                f64::from(background.g),
+                f64::from(background.b),
+            );
+            let colour = if stream.image.bands() > 2 {
+                vec![multiplier * r, multiplier * g, multiplier * b]
+            } else {
+                vec![multiplier * (0.2126 * r + 0.7152 * g + 0.0722 * b)]
+            };
+            stream.image = stream.image.flatten(&colour)?;
+        }
+        Op::Modulate {
+            brightness,
+            saturation,
+            hue,
+        } => {
+            stream.image = stream.image.modulate(*brightness, *saturation, *hue)?;
+            stream.keep_grayscale = false;
         }
         Op::Composite(overlay) => {
             stream = apply_composite(stream, overlay, sharp, base_has_svg_lock, cancel)?;
@@ -762,6 +901,40 @@ fn apply_composite(
 fn apply_resize(image: Image, resize: Resize, sharp: &Sharp) -> Result<Image> {
     let target_width = resize.width.map(|width| width as i32);
     let target_height = resize.height.map(|height| height as i32);
+
+    // Multi-page animations are stacked vertically in libvips as `pages * page_height`.
+    // Scale relative to a single frame and update `page-height` so WebP/GIF encoders
+    // split the resized frames cleanly.
+    if sharp.animated && image.pages() > 1 {
+        let pages = image.pages();
+        let page_h = image.page_height();
+        let (hshrink, vshrink) = resolve_shrink(
+            image.width(),
+            page_h,
+            target_width,
+            target_height,
+            sharp.fit,
+            sharp.without_enlargement,
+        );
+        let new_page_h = (f64::from(page_h) / vshrink).round().max(1.0) as i32;
+        let exact_vscale = f64::from(new_page_h) / f64::from(page_h);
+        check_output_limit(
+            (image.width(), image.height()),
+            (hshrink, 1.0 / exact_vscale),
+            (target_width, Some(new_page_h * pages)),
+            sharp,
+        )?;
+        let scale = |img: &Image| img.resize(1.0 / hshrink, exact_vscale);
+        let resized = if hshrink == 1.0 && new_page_h == page_h {
+            image
+        } else if image.has_alpha() {
+            image.premultiplied(scale)?
+        } else {
+            scale(&image)?
+        };
+        return resized.with_page_height(new_page_h);
+    }
+
     let (hshrink, vshrink) = resolve_shrink(
         image.width(),
         image.height(),

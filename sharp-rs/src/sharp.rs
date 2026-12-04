@@ -104,6 +104,8 @@ pub enum Format {
     Webp,
     /// AVIF with a default quality of 50.
     Avif,
+    /// GIF (supports animated multi-frame output when [`Sharp::animated`] is enabled).
+    Gif,
 }
 
 /// An sRGB colour with an alpha channel, with each component in `0..=255`.
@@ -400,12 +402,26 @@ pub(crate) enum Op {
         height: u32,
     },
     Rotate(Angle),
+    RotateAngle(f64),
     Flip,
     Flop,
     Grayscale,
     Blur(f64),
     Sharpen(f64),
     Negate,
+    Trim(f64),
+    Extend {
+        top: u32,
+        right: u32,
+        bottom: u32,
+        left: u32,
+    },
+    Flatten(Color),
+    Modulate {
+        brightness: f64,
+        saturation: f64,
+        hue: f64,
+    },
     Composite(Overlay),
 }
 
@@ -456,6 +472,7 @@ pub struct Sharp {
     pub(crate) allow_svg: bool,
     pub(crate) keep_metadata: bool,
     pub(crate) exif: Vec<(String, String)>,
+    pub(crate) animated: bool,
     pub(crate) timeout: Option<Duration>,
 }
 
@@ -477,6 +494,7 @@ impl Sharp {
             allow_svg: false,
             keep_metadata: false,
             exif: Vec::new(),
+            animated: false,
             timeout: None,
         }
     }
@@ -692,6 +710,16 @@ impl Sharp {
         self
     }
 
+    /// Rotates the image clockwise by an arbitrary angle in `degrees`.
+    ///
+    /// Exposed corners are filled with [`Sharp::background`]. Multiples of 90
+    /// degrees use fast lossless transposition. Non-finite values fail with
+    /// [`SharpError::InvalidArgument`] when the pipeline runs.
+    pub fn rotate_angle(mut self, degrees: f64) -> Self {
+        self.ops.push(Op::RotateAngle(degrees));
+        self
+    }
+
     /// Mirrors the image vertically (top to bottom) at this stage of the pipeline.
     pub fn flip(mut self) -> Self {
         self.ops.push(Op::Flip);
@@ -731,6 +759,53 @@ impl Sharp {
     /// Inverts the image's colour channels while keeping any alpha channel intact.
     pub fn negate(mut self) -> Self {
         self.ops.push(Op::Negate);
+        self
+    }
+
+    /// Trims boring (solid or near-solid) borders matching the top-left pixel within `threshold`.
+    ///
+    /// `threshold` must be finite and non-negative (for example `10.0`). If the
+    /// entire image matches the border colour, the image is left unchanged.
+    pub fn trim(mut self, threshold: f64) -> Self {
+        self.ops.push(Op::Trim(threshold));
+        self
+    }
+
+    /// Pads the image edges by `(top, right, bottom, left)` pixels using [`Sharp::background`].
+    pub fn extend(mut self, top: u32, right: u32, bottom: u32, left: u32) -> Self {
+        self.ops.push(Op::Extend {
+            top,
+            right,
+            bottom,
+            left,
+        });
+        self
+    }
+
+    /// Removes any alpha channel by compositing onto a solid `background` colour.
+    pub fn flatten(mut self, background: Color) -> Self {
+        self.ops.push(Op::Flatten(background));
+        self
+    }
+
+    /// Adjusts brightness, saturation, and hue in CIELCh colour space while preserving alpha.
+    ///
+    /// - `brightness`: lightness multiplier (`> 0.0`, `1.0` leaves lightness unchanged).
+    /// - `saturation`: chroma multiplier (`>= 0.0`, `1.0` leaves saturation unchanged).
+    /// - `hue`: hue rotation in degrees (`0.0` leaves hue unchanged).
+    pub fn modulate(mut self, brightness: f64, saturation: f64, hue: f64) -> Self {
+        self.ops.push(Op::Modulate {
+            brightness,
+            saturation,
+            hue,
+        });
+        self
+    }
+
+    /// Loads all frames of an animated GIF or WebP input so animated WebP or GIF
+    /// outputs preserve the full animation instead of only the first frame.
+    pub fn animated(mut self) -> Self {
+        self.animated = true;
         self
     }
 
@@ -827,6 +902,11 @@ impl Sharp {
     /// Encodes the output as AVIF.
     pub fn avif(self) -> Self {
         self.format(Format::Avif)
+    }
+
+    /// Encodes the output as GIF.
+    pub fn gif(self) -> Self {
+        self.format(Format::Gif)
     }
 
     /// Sets the encoder quality (`1..=100`) for JPEG, WebP, and AVIF outputs.
@@ -1140,9 +1220,10 @@ fn format_from_extension(path: &Path) -> Result<Format> {
         "png" => Ok(Format::Png),
         "webp" => Ok(Format::Webp),
         "avif" => Ok(Format::Avif),
+        "gif" => Ok(Format::Gif),
         _ => Err(SharpError::InvalidArgument(format!(
             "can't choose a format from the file name {}; use .format() or a \
-             .jpg, .png, .webp or .avif extension",
+             .jpg, .png, .webp, .avif or .gif extension",
             path.display()
         ))),
     }

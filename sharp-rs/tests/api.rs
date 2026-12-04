@@ -1284,6 +1284,191 @@ mod transforms {
             .unwrap();
         assert_eq!(decode_png(&rgba_out).at(4, 4), &[0, 255, 155, 128]);
     }
+
+    #[test]
+    fn rotate_angle_arbitrary_and_right_angles() {
+        let out = Sharp::from_bytes(rgb_png(20, 10, |_, _| RED))
+            .background(Color::rgb(0, 255, 0))
+            .rotate_angle(45.0)
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&out);
+        assert!(pixels.width > 20 && pixels.height > 10);
+        // Corner pixel should be the green fill background.
+        assert_eq!(pixels.at(0, 0), &[0, 255, 0]);
+
+        let right = Sharp::from_bytes(rgb_png(20, 10, |_, _| RED))
+            .rotate_angle(90.0)
+            .png()
+            .to_vec()
+            .unwrap();
+        let right_px = decode_png(&right);
+        assert_eq!((right_px.width, right_px.height), (10, 20));
+
+        let noop = Sharp::from_bytes(rgb_png(20, 10, |_, _| RED))
+            .rotate_angle(360.0)
+            .png()
+            .to_vec()
+            .unwrap();
+        let noop_px = decode_png(&noop);
+        assert_eq!((noop_px.width, noop_px.height), (20, 10));
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            invalid_argument(
+                Sharp::from_bytes(solid_png(8, 8))
+                    .rotate_angle(bad)
+                    .png()
+                    .to_vec(),
+            );
+        }
+    }
+
+    #[test]
+    fn trim_crops_solid_border() {
+        let bordered = rgb_png(24, 24, |x, y| {
+            if (6..18).contains(&x) && (6..18).contains(&y) {
+                RED
+            } else {
+                [255, 255, 255]
+            }
+        });
+        let out = Sharp::from_bytes(bordered)
+            .trim(10.0)
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&out);
+        assert_eq!((pixels.width, pixels.height), (12, 12));
+        assert_eq!(pixels.at(0, 0), &RED);
+
+        // Solid image is left unchanged rather than failing.
+        let solid = Sharp::from_bytes(solid_png(12, 12))
+            .trim(10.0)
+            .png()
+            .to_vec()
+            .unwrap();
+        let solid_px = decode_png(&solid);
+        assert_eq!((solid_px.width, solid_px.height), (12, 12));
+
+        invalid_argument(Sharp::from_bytes(solid_png(8, 8)).trim(-1.0).png().to_vec());
+    }
+
+    #[test]
+    fn extend_pads_edges_with_background() {
+        let out = Sharp::from_bytes(rgb_png(10, 10, |_, _| RED))
+            .background(Color::rgb(0, 0, 255))
+            .extend(2, 4, 6, 8)
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&out);
+        assert_eq!((pixels.width, pixels.height), (22, 18));
+        assert_eq!(pixels.at(0, 0), &BLUE);
+        assert_eq!(pixels.at(8, 2), &RED);
+        assert_eq!(pixels.at(21, 17), &BLUE);
+    }
+
+    #[test]
+    fn flatten_removes_alpha_onto_background() {
+        let semi = rgba_png(8, 8, |_, _| [255, 0, 0, 128]);
+        let out = Sharp::from_bytes(semi)
+            .flatten(Color::rgb(0, 0, 255))
+            .png()
+            .to_vec()
+            .unwrap();
+        let pixels = decode_png(&out);
+        assert_eq!(pixels.channels, 3);
+        let px = pixels.at(4, 4);
+        assert!(
+            (110..=145).contains(&px[0]),
+            "expected ~128 red, got {px:?}"
+        );
+        assert!(px[1] < 10, "expected ~0 green, got {px:?}");
+        assert!(
+            (110..=145).contains(&px[2]),
+            "expected ~128 blue, got {px:?}"
+        );
+    }
+
+    #[test]
+    fn modulate_adjusts_brightness_saturation_and_hue() {
+        let bright = Sharp::from_bytes(rgb_png(8, 8, |_, _| [100, 100, 100]))
+            .modulate(1.5, 1.0, 0.0)
+            .png()
+            .to_vec()
+            .unwrap();
+        assert!(decode_png(&bright).at(4, 4)[0] > 140);
+
+        let desat = Sharp::from_bytes(rgb_png(8, 8, |_, _| RED))
+            .modulate(1.0, 0.0, 0.0)
+            .png()
+            .to_vec()
+            .unwrap();
+        let desat_pixels = decode_png(&desat);
+        let px = desat_pixels.at(4, 4);
+        assert!(
+            px[0].abs_diff(px[1]) <= 2 && px[1].abs_diff(px[2]) <= 2,
+            "expected desaturated grey, got {px:?}"
+        );
+
+        let with_alpha = Sharp::from_bytes(rgba_png(8, 8, |_, _| [200, 50, 50, 99]))
+            .modulate(1.0, 1.0, 120.0)
+            .png()
+            .to_vec()
+            .unwrap();
+        assert_eq!(decode_png(&with_alpha).at(4, 4)[3], 99);
+
+        invalid_argument(
+            Sharp::from_bytes(solid_png(8, 8))
+                .modulate(0.0, 1.0, 0.0)
+                .png()
+                .to_vec(),
+        );
+        invalid_argument(
+            Sharp::from_bytes(solid_png(8, 8))
+                .modulate(1.0, -0.5, 0.0)
+                .png()
+                .to_vec(),
+        );
+    }
+
+    #[test]
+    fn animated_preserves_frames_for_webp_and_gif() {
+        let src_meta = Sharp::from_path(fixture("animated.gif"))
+            .metadata()
+            .unwrap();
+        assert!(src_meta.pages > 1, "fixture should be multi-frame");
+
+        // Default (non-animated) writes only the first frame.
+        let single = Sharp::from_path(fixture("animated.gif"))
+            .webp()
+            .to_vec()
+            .unwrap();
+        assert_eq!(Sharp::from_bytes(single).metadata().unwrap().pages, 1);
+
+        // With `animated()`, WebP preserves all frames and resizes per-frame cleanly.
+        let anim_webp = Sharp::from_path(fixture("animated.gif"))
+            .animated()
+            .resize_width(16)
+            .webp()
+            .to_vec()
+            .unwrap();
+        let webp_meta = Sharp::from_bytes(anim_webp).metadata().unwrap();
+        assert_eq!(webp_meta.format, "webp");
+        assert_eq!(webp_meta.width, 16);
+        assert_eq!(webp_meta.pages, src_meta.pages);
+
+        // Explicit GIF output preserves all frames too.
+        let anim_gif = Sharp::from_path(fixture("animated.gif"))
+            .animated()
+            .gif()
+            .to_vec()
+            .unwrap();
+        let gif_meta = Sharp::from_bytes(anim_gif).metadata().unwrap();
+        assert_eq!(gif_meta.format, "gif");
+        assert_eq!(gif_meta.pages, src_meta.pages);
+    }
 }
 
 mod metadata_keep {

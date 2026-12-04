@@ -2,6 +2,14 @@
 
 All notable changes to `sharp-rs` and `sharp-rs-sys` are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `sharp-rs`: Arbitrary rotation (`Sharp::rotate_angle`), common photo operations (`Sharp::trim`, `Sharp::extend`, `Sharp::flatten`, `Sharp::modulate`), animated GIF/WebP support (`Sharp::animated`), and `Format::Gif` / `Sharp::gif`.
+- `sharp-rs-sys`: Bumped bundled `@img/sharp-libvips-*` to `1.3.5` and added prebuilt targets for `armv7-unknown-linux-gnueabihf`, `riscv64gc-unknown-linux-gnu`, `powerpc64le-unknown-linux-gnu`, `s390x-unknown-linux-gnu`, and `i686-pc-windows-msvc`.
+- `sharp-rs-sys`: FFI bindings for `vips_rotate`, `vips_find_trim`, `vips_flatten`, `vips_linear`, `vips_image_get_page_height`, `vips_image_set_int`, and `VIPS_INTERPRETATION_LCH`.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

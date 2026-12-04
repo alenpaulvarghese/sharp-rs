@@ -118,8 +118,8 @@ mod bundled {
     use std::io::Read;
     use std::path::{Path, PathBuf};
 
-    /// `@img/sharp-libvips-*` release; contains libvips 8.18.7.
-    const VERSION: &str = "1.3.4";
+    /// `@img/sharp-libvips-*` release.
+    const VERSION: &str = "1.3.5";
     const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 
     /// Rust target -> npm package and the SHA-256 of its tarball.
@@ -127,42 +127,67 @@ mod bundled {
         (
             "aarch64-apple-darwin",
             "sharp-libvips-darwin-arm64",
-            "e8350e62344d027995ef46cdd97a5ea1c88bc54ab82ab8c3fcb0c076d839675f",
+            "621dcd7e48eabaa250f822f6cba9aabc77fc1349c448e1c2e46837c9049f4e70",
         ),
         (
             "x86_64-apple-darwin",
             "sharp-libvips-darwin-x64",
-            "02a59a80669f04591bb050398e3fe2aa1a736624339e6aeafb9a7f33d3599b4f",
+            "7738f7ad3b97c4ff5bbb9ccc272e71717ba7b55c224fdd30fedfbf5a3ede20d4",
         ),
         (
             "x86_64-unknown-linux-gnu",
             "sharp-libvips-linux-x64",
-            "e371cb713fc8822c96a0d3fb60a3d092799d0aefab6d7f1fb3b72d8d75f1d109",
+            "608d489355053a22215a3f6cf0f5741f907c3b5ff38b7fb5c9f4e84e8298e008",
         ),
         (
             "aarch64-unknown-linux-gnu",
             "sharp-libvips-linux-arm64",
-            "495e6c63c797c6b080a9dbd827a8cc0790b77f8f7d5d82f1764dadfc5068a845",
+            "f84ec2e063e030d8aaa223f6461b01788544a8aac4b989d7e33b0c6e3797bc1b",
+        ),
+        (
+            "armv7-unknown-linux-gnueabihf",
+            "sharp-libvips-linux-arm",
+            "c91d56b600270fc6d8e04d9f48ace7c19f396223c51701a6b6f14637df585219",
+        ),
+        (
+            "riscv64gc-unknown-linux-gnu",
+            "sharp-libvips-linux-riscv64",
+            "48cad5a9fe74f8c42e34d450046f8590054065e5a9e15938351c3b681845c055",
+        ),
+        (
+            "powerpc64le-unknown-linux-gnu",
+            "sharp-libvips-linux-ppc64",
+            "29baae2bbcfc9925479c78c217d6b627d35abcf616d414193712d97c3865abce",
+        ),
+        (
+            "s390x-unknown-linux-gnu",
+            "sharp-libvips-linux-s390x",
+            "7a54b969b7566cbf453f55197b590be66815a4f535647cda22442cfd461fd8ca",
         ),
         (
             "x86_64-unknown-linux-musl",
             "sharp-libvips-linuxmusl-x64",
-            "c6312802c16511458a1cf3d990c3e2b9dba555932caf297025ba0bec34ee5cbe",
+            "477d52ada4f4eb410c65d38c4593c998c0f85d3433d574ae55d0d9130cb1649e",
         ),
         (
             "aarch64-unknown-linux-musl",
             "sharp-libvips-linuxmusl-arm64",
-            "d98395f7aa0f73e5f7306bdff30af7c310d15d9e003addbc36efb3c6613bfa59",
+            "25dcf22711d68d794b89a424e5c9e765527ed5bc8d641ba45d3868c6a84026f7",
         ),
         (
             "x86_64-pc-windows-msvc",
             "sharp-libvips-win32-x64",
-            "3d6d4c909ffcf72d70b7d42a29fd8c69b71fd8afa786ce46cd88ebadfd187114",
+            "2075a0d74eab0b2d7ac9aa3f9e32135e97e16012b0e3319962e4a9c0275ce539",
         ),
         (
             "aarch64-pc-windows-msvc",
             "sharp-libvips-win32-arm64",
-            "f06011a56e6e50684c6b9e410b877edc7a7731d6273643619b7965dc2bdcde23",
+            "a72cc899066aba39ead5a8f11ffb3f02c25a162d9bbf6b149d4a0bd5656917de",
+        ),
+        (
+            "i686-pc-windows-msvc",
+            "sharp-libvips-win32-ia32",
+            "2b67b02a998ffabd5d9dde01b05cf126f7ccf41d6e9de339e3370f426e879dc3",
         ),
     ];
 

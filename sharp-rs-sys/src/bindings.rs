@@ -110,6 +110,8 @@ pub const VIPS_INTENT_PERCEPTUAL: ::std::os::raw::c_int = 0;
 pub const VIPS_INTERPRETATION_B_W: ::std::os::raw::c_int = 1;
 /// `VipsInterpretation` constant for CMYK colour space.
 pub const VIPS_INTERPRETATION_CMYK: ::std::os::raw::c_int = 15;
+/// `VipsInterpretation` constant for CIELCh colour space.
+pub const VIPS_INTERPRETATION_LCH: ::std::os::raw::c_int = 19;
 /// `VipsInterpretation` constant for 16-bit signed CIELAB colour space.
 pub const VIPS_INTERPRETATION_LABS: ::std::os::raw::c_int = 21;
 /// `VipsInterpretation` constant for 8-bit sRGB colour space.
@@ -710,6 +712,75 @@ unsafe extern "C" {
         mode: ::std::os::raw::c_int,
         ...
     ) -> ::std::os::raw::c_int;
+
+    /// Rotates `in_` by an arbitrary clockwise `angle` in degrees into `out`.
+    ///
+    /// # Safety
+    ///
+    /// `in_` and `out` must be valid pointers, and the variadic argument list must end with a null pointer.
+    pub fn vips_rotate(
+        in_: *mut VipsImage,
+        out: *mut *mut VipsImage,
+        angle: f64,
+        ...
+    ) -> ::std::os::raw::c_int;
+
+    /// Finds the bounding box of the non-background region of `in_`.
+    ///
+    /// # Safety
+    ///
+    /// `in_`, `left`, `top`, `width`, and `height` must be valid pointers, and the variadic argument list must end with a null pointer.
+    pub fn vips_find_trim(
+        in_: *mut VipsImage,
+        left: *mut ::std::os::raw::c_int,
+        top: *mut ::std::os::raw::c_int,
+        width: *mut ::std::os::raw::c_int,
+        height: *mut ::std::os::raw::c_int,
+        ...
+    ) -> ::std::os::raw::c_int;
+
+    /// Removes the alpha band from `in_` by compositing over a solid background into `out`.
+    ///
+    /// # Safety
+    ///
+    /// `in_` and `out` must be valid pointers, and the variadic argument list must end with a null pointer.
+    pub fn vips_flatten(
+        in_: *mut VipsImage,
+        out: *mut *mut VipsImage,
+        ...
+    ) -> ::std::os::raw::c_int;
+
+    /// Computes per-band `in_[i] * a[i] + b[i]` for `n` bands into `out`.
+    ///
+    /// # Safety
+    ///
+    /// `in_` and `out` must be valid pointers, `a` and `b` must point to at least `n` readable `f64` values, and the variadic argument list must end with a null pointer.
+    pub fn vips_linear(
+        in_: *mut VipsImage,
+        out: *mut *mut VipsImage,
+        a: *const f64,
+        b: *const f64,
+        n: ::std::os::raw::c_int,
+        ...
+    ) -> ::std::os::raw::c_int;
+
+    /// Returns the height in pixels of a single page/frame in a multi-page `image`.
+    ///
+    /// # Safety
+    ///
+    /// `image` must be a valid [`VipsImage`] pointer.
+    pub fn vips_image_get_page_height(image: *mut VipsImage) -> ::std::os::raw::c_int;
+
+    /// Sets integer metadata field `name` to `i` on an unshared `image`.
+    ///
+    /// # Safety
+    ///
+    /// `image` must be an unshared, valid [`VipsImage`] pointer and `name` must be a NUL-terminated C string.
+    pub fn vips_image_set_int(
+        image: *mut VipsImage,
+        name: *const ::std::os::raw::c_char,
+        i: ::std::os::raw::c_int,
+    );
 
     /// Returns the number of currently active `libvips` tracked allocations.
     ///

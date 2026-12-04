@@ -587,6 +587,17 @@ impl Image {
         unsafe { vips_image_get_n_pages(self.ptr) }
     }
 
+    pub(crate) fn page_height(&self) -> i32 {
+        unsafe { vips_image_get_page_height(self.ptr) }
+    }
+
+    /// Sets the `page-height` metadata on a shallow copy (used for animated multi-page images).
+    pub(crate) fn with_page_height(self, page_height: i32) -> Result<Self> {
+        let copy = operation("copy", |out| unsafe { vips_copy(self.ptr, out, END) })?;
+        unsafe { vips_image_set_int(copy.ptr, c"page-height".as_ptr(), page_height) };
+        Ok(copy)
+    }
+
     pub(crate) fn interpretation(&self) -> i32 {
         unsafe { vips_image_get_interpretation(self.ptr) }
     }
@@ -681,6 +692,117 @@ impl Image {
         operation("rotate", |out| unsafe {
             vips_rot(self.ptr, out, angle, END)
         })
+    }
+
+    /// Rotates by an arbitrary clockwise angle in degrees, filling exposed corners
+    /// with `background`.
+    pub(crate) fn rotate_angle(&self, angle: f64, background: &[f64]) -> Result<Self> {
+        operation("rotate", |out| unsafe {
+            let colour = vips_array_double_new(background.as_ptr(), background.len() as c_int);
+            let status = vips_rotate(self.ptr, out, angle, c"background".as_ptr(), colour, END);
+            vips_area_unref(colour);
+            status
+        })
+    }
+
+    /// Finds the bounding box `(left, top, width, height)` of the non-background region.
+    pub(crate) fn find_trim(
+        &self,
+        threshold: f64,
+        background: Option<&[f64]>,
+    ) -> Result<(i32, i32, i32, i32)> {
+        let (mut left, mut top, mut width, mut height) = (0, 0, 0, 0);
+        let status = unsafe {
+            match background {
+                Some(bg) => {
+                    let colour = vips_array_double_new(bg.as_ptr(), bg.len() as c_int);
+                    let status = vips_find_trim(
+                        self.ptr,
+                        &mut left,
+                        &mut top,
+                        &mut width,
+                        &mut height,
+                        c"threshold".as_ptr(),
+                        threshold,
+                        c"background".as_ptr(),
+                        colour,
+                        END,
+                    );
+                    vips_area_unref(colour);
+                    status
+                }
+                None => vips_find_trim(
+                    self.ptr,
+                    &mut left,
+                    &mut top,
+                    &mut width,
+                    &mut height,
+                    c"threshold".as_ptr(),
+                    threshold,
+                    END,
+                ),
+            }
+        };
+        if status != 0 {
+            return Err(vips_error("trim"));
+        }
+        Ok((left, top, width, height))
+    }
+
+    /// Flattens any alpha band onto a solid `background` colour.
+    pub(crate) fn flatten(&self, background: &[f64]) -> Result<Self> {
+        if !self.has_alpha() {
+            return operation("copy", |out| unsafe { vips_copy(self.ptr, out, END) });
+        }
+        operation("flatten", |out| unsafe {
+            let colour = vips_array_double_new(background.as_ptr(), background.len() as c_int);
+            let status = vips_flatten(self.ptr, out, c"background".as_ptr(), colour, END);
+            vips_area_unref(colour);
+            status
+        })
+    }
+
+    /// Adjusts brightness (multiplier), saturation (multiplier), and hue (degrees) in LCh space,
+    /// preserving any alpha band.
+    pub(crate) fn modulate(self, brightness: f64, saturation: f64, hue: f64) -> Result<Self> {
+        let srgb = self.into_srgb()?;
+        let (colour, alpha) = if srgb.has_alpha() {
+            let bands = srgb.bands();
+            let c = operation("extract band", |out| unsafe {
+                vips_extract_band(srgb.ptr, out, 0, c"n".as_ptr(), bands - 1, END)
+            })?;
+            let a = operation("extract band", |out| unsafe {
+                vips_extract_band(srgb.ptr, out, bands - 1, c"n".as_ptr(), 1, END)
+            })?;
+            (c, Some(a))
+        } else {
+            (srgb, None)
+        };
+
+        let lch = operation("colourspace", |out| unsafe {
+            vips_colourspace(colour.ptr, out, VIPS_INTERPRETATION_LCH, END)
+        })?;
+        let a = [brightness, saturation, 1.0];
+        let b = [0.0, 0.0, hue];
+        let adjusted = operation("modulate", |out| unsafe {
+            vips_linear(lch.ptr, out, a.as_ptr(), b.as_ptr(), 3, END)
+        })?;
+        let back = operation("colourspace", |out| unsafe {
+            vips_colourspace(
+                adjusted.ptr,
+                out,
+                VIPS_INTERPRETATION_sRGB,
+                c"source_space".as_ptr(),
+                VIPS_INTERPRETATION_LCH,
+                END,
+            )
+        })?;
+        match alpha {
+            Some(alpha) => operation("bandjoin", |out| unsafe {
+                vips_bandjoin2(back.ptr, alpha.ptr, out, END)
+            }),
+            None => Ok(back),
+        }
     }
 
     pub(crate) fn flip_vertical(&self) -> Result<Self> {

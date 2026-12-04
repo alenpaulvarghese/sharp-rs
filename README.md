@@ -25,9 +25,9 @@ let bytes = Sharp::from_path("input.jpg")
 | | |
 | :--- | :--- |
 | Input | `from_path`, `from_bytes`, `from_reader`, `from_async_reader`: JPEG, PNG, WebP, AVIF, GIF, TIFF, and SVG with `allow_svg` |
-| Output | `jpeg`, `png`, `webp`, `avif`, `format`, with `quality` |
+| Output | `jpeg`, `png`, `webp`, `avif`, `gif`, `format`, with `quality` and `animated` |
 | Resize | `resize`, `resize_width`, `resize_height`, `fit`, `background`, `without_enlargement` |
-| Transform | `extract`, `rotate`, `flip`, `flop`, `auto_orient`, `grayscale`, `blur`, `sharpen`, `negate` |
+| Transform | `extract`, `rotate`, `rotate_angle`, `flip`, `flop`, `auto_orient`, `grayscale`, `blur`, `sharpen`, `negate`, `trim`, `extend`, `flatten`, `modulate` |
 | Composite | `composite` with `Overlay`, `Gravity`, `BlendMode`, and `opacity` |
 | Metadata | `keep_metadata`, `with_exif` |
 | Safety | `limit_input_pixels`, `limit_input_channels`, `limit_output_pixels`, `fail_on`, `allow_svg`, `timeout` |
@@ -62,7 +62,7 @@ More runnable examples live in [`sharp-rs/examples/`](sharp-rs/examples) (`thumb
 - **Rotating before a resize still decodes at reduced size.** sharp decodes at full size in that case. Dimensions are the same and this uses far less memory, but pixels differ: usually by a mean of under 2 out of 255 for JPEG, and up to about 7 for WebP on noisy images.
 - **`auto_orient` turns the image before a resize**, where sharp resizes first for orientations 5-8. Dimensions are the same, and pixels differ by a mean of under 0.5 out of 255.
 - **SVG is off by default, and only known formats are accepted.** Pipelines are limited to 64 operations, and inputs to 65535 pixels on a side. See [Untrusted input](#untrusted-input).
-- `rotate` takes 90, 180 or 270 degrees.
+- `rotate` takes 90, 180 or 270 degrees; use `rotate_angle` for arbitrary angles.
 - Without an output format, `to_vec` keeps the input format only for JPEG, PNG, WebP and AVIF, and returns an error for the others.
 
 ## Memory
@@ -126,9 +126,9 @@ sharp-rs = "0.3"
 | Prebuilt targets | |
 | :--- | :--- |
 | macOS | `aarch64-apple-darwin`, `x86_64-apple-darwin` |
-| Linux (glibc) | `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` |
+| Linux (glibc) | `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`, `armv7-unknown-linux-gnueabihf`, `riscv64gc-unknown-linux-gnu`, `powerpc64le-unknown-linux-gnu`, `s390x-unknown-linux-gnu` |
 | Linux (musl) | `aarch64-unknown-linux-musl`, `x86_64-unknown-linux-musl` |
-| Windows | `aarch64-pc-windows-msvc`, `x86_64-pc-windows-msvc` |
+| Windows | `aarch64-pc-windows-msvc`, `x86_64-pc-windows-msvc`, `i686-pc-windows-msvc` |
 
 musl builds must opt out of static linking, because libvips is a shared library:
 `RUSTFLAGS="-C target-feature=-crt-static"`.

@@ -10,4 +10,4 @@ What's left to do. See `DESIGN.md` for what's been built and why.
 
 - `[x]` Streams (Piping Tokio `AsyncRead`/`AsyncWrite` and `std::io::Read`/`Write` streams directly into `libvips`).
 - `[x]` Cancellation or timeouts for running pipelines (`vips_image_set_kill`).
-- `[ ]` Arbitrary rotation angles and animated output.
+- `[x]` Arbitrary rotation angles and animated GIF/WebP output.
