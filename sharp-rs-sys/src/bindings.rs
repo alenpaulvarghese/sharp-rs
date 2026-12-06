@@ -280,7 +280,7 @@ unsafe extern "C" {
     ///
     /// # Safety
     ///
-    /// `area` must be a valid pointer to a `VipsArea` (or null).
+    /// `area` must be a valid, non-null pointer to a `VipsArea`.
     pub fn vips_area_unref(area: *mut VipsArea);
 
     /// Allocates a [`VipsBlob`] holding a copy of `length` bytes from `data`.

@@ -3,7 +3,7 @@
 
 use crate::error::{Result, SharpError};
 use sharp_rs_sys::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::path::Path;
@@ -14,6 +14,10 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 const END: *const c_char = null();
 
 thread_local! {
+    /// Depth of active `with_vips` frames on this thread so only application
+    /// pipeline threads store/clear `LAST_LOG_MESSAGE` (libvips worker threads
+    /// never read it) and nested calls only shut down at the outermost exit.
+    static WITH_VIPS_DEPTH: Cell<usize> = const { Cell::new(0) };
     /// The last warning libvips logged on this thread. Some loaders only explain a
     /// bad header in a log message, and this one can't be taken by another pipeline.
     /// Decoding happens on libvips' own threads, so it doesn't cover those failures.
@@ -31,9 +35,19 @@ unsafe extern "C" fn remember_log_message(
         if message.is_null() || level & (G_LOG_LEVEL_WARNING | G_LOG_LEVEL_CRITICAL) == 0 {
             return;
         }
+        let in_pipeline = WITH_VIPS_DEPTH
+            .try_with(|depth| depth.get() > 0)
+            .unwrap_or(false);
+        if !in_pipeline {
+            return;
+        }
         let message = CStr::from_ptr(message).to_string_lossy().into_owned();
-        // `try_with` because this can be called while a thread is shutting down.
-        let _ = LAST_LOG_MESSAGE.try_with(|last| *last.borrow_mut() = Some(message));
+        // `try_with` / `try_borrow_mut` because this runs inside an `extern "C"` callback.
+        let _ = LAST_LOG_MESSAGE.try_with(|last| {
+            if let Ok(mut slot) = last.try_borrow_mut() {
+                *slot = Some(message);
+            }
+        });
     }
 }
 
@@ -112,16 +126,35 @@ pub fn set_concurrency(threads: usize) -> Result<()> {
 
 /// Runs `work` with libvips ready on this thread, then frees its per-thread state.
 pub(crate) fn with_vips<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
-    struct ThreadShutdown;
+    struct ThreadShutdown {
+        outermost: bool,
+    }
     impl Drop for ThreadShutdown {
         fn drop(&mut self) {
-            unsafe { vips_thread_shutdown() };
+            let _ = WITH_VIPS_DEPTH.try_with(|depth| {
+                depth.set(depth.get().saturating_sub(1));
+            });
+            if self.outermost {
+                let _ = LAST_LOG_MESSAGE.try_with(|last| {
+                    if let Ok(mut slot) = last.try_borrow_mut() {
+                        *slot = None;
+                    }
+                });
+                unsafe { vips_thread_shutdown() };
+            }
         }
     }
 
     init()?;
-    LAST_LOG_MESSAGE.with(|last| *last.borrow_mut() = None);
-    let _shutdown = ThreadShutdown;
+    let outermost = WITH_VIPS_DEPTH.with(|depth| {
+        let current = depth.get();
+        depth.set(current + 1);
+        current == 0
+    });
+    if outermost {
+        LAST_LOG_MESSAGE.with(|last| *last.borrow_mut() = None);
+    }
+    let _shutdown = ThreadShutdown { outermost };
     work()
 }
 
@@ -142,6 +175,11 @@ pub(crate) fn release_freed_memory() {
 /// was told to tolerate, so that it can't appear in another pipeline's error.
 pub(crate) fn clear_errors() {
     unsafe { vips_error_clear() };
+    let _ = LAST_LOG_MESSAGE.try_with(|last| {
+        if let Ok(mut slot) = last.try_borrow_mut() {
+            *slot = None;
+        }
+    });
 }
 
 /// Takes libvips' error text. The buffer is shared by the whole process, so a
@@ -157,12 +195,14 @@ fn take_error() -> String {
             message
         }
     };
+    let logged = LAST_LOG_MESSAGE
+        .try_with(|last| last.try_borrow_mut().ok().and_then(|mut s| s.take()))
+        .ok()
+        .flatten();
     if !message.is_empty() {
         return message;
     }
-    LAST_LOG_MESSAGE
-        .with(|last| last.borrow_mut().take())
-        .unwrap_or_else(|| "libvips gave no details".to_string())
+    logged.unwrap_or_else(|| "libvips gave no details".to_string())
 }
 
 fn vips_error(operation: &'static str) -> SharpError {
@@ -190,13 +230,51 @@ fn path_to_cstring(path: &Path) -> Result<CString> {
     })
 }
 
+#[cfg(feature = "tokio")]
+#[derive(Debug)]
+struct AbortedByCancel;
+
+#[cfg(feature = "tokio")]
+impl std::fmt::Display for AbortedByCancel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("pipeline cancelled")
+    }
+}
+
+#[cfg(feature = "tokio")]
+impl std::error::Error for AbortedByCancel {}
+
+#[cfg(feature = "tokio")]
+pub(crate) fn cancelled_io_error() -> std::io::Error {
+    std::io::Error::other(AbortedByCancel)
+}
+
+fn is_aborted_by_cancel(error: &std::io::Error) -> bool {
+    #[cfg(feature = "tokio")]
+    {
+        error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<AbortedByCancel>())
+    }
+    #[cfg(not(feature = "tokio"))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 struct CustomReadState {
     reader: Box<dyn std::io::Read + Send>,
     error: Option<std::io::Error>,
+    aborted: bool,
 }
 
 impl CustomReadState {
     fn set_error(&mut self, error: std::io::Error) {
+        if is_aborted_by_cancel(&error) {
+            self.aborted = true;
+            return;
+        }
         if self.error.is_none() {
             self.error = Some(error);
         }
@@ -227,17 +305,17 @@ unsafe extern "C" fn custom_source_read(
         let state = &*(user_data as *const Mutex<CustomReadState>);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
-            if guard.error.is_some() {
+            if guard.error.is_some() || guard.aborted {
                 return -1;
             }
-            let Ok(len) = usize::try_from(length) else {
+            let Ok(len) = isize::try_from(length) else {
                 guard.set_error(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
-                    "read length exceeds usize",
+                    "read length exceeds isize",
                 ));
                 return -1;
             };
-            let slice = std::slice::from_raw_parts_mut(buffer as *mut u8, len);
+            let slice = std::slice::from_raw_parts_mut(buffer as *mut u8, len as usize);
             loop {
                 match guard.reader.read(slice) {
                     Ok(n) => return n as gint64,
@@ -333,12 +411,18 @@ impl Source {
         let state = Arc::new(Mutex::new(CustomReadState {
             reader,
             error: None,
+            aborted: false,
         }));
         unsafe {
             let custom = vips_source_custom_new();
             if custom.is_null() {
                 return Err(vips_error("open"));
             }
+            let source = Self {
+                ptr: custom as *mut VipsSource,
+                seekable: false,
+                custom_state: Some(state),
+            };
             let read_cb: GCallback = std::mem::transmute::<
                 unsafe extern "C" fn(
                     *mut VipsSourceCustom,
@@ -348,8 +432,13 @@ impl Source {
                 ) -> gint64,
                 GCallback,
             >(custom_source_read);
-            let user_data = Arc::into_raw(Arc::clone(&state)) as *mut c_void;
-            g_signal_connect_data(
+            let user_data = Arc::into_raw(Arc::clone(
+                source
+                    .custom_state
+                    .as_ref()
+                    .expect("custom_state initialized above"),
+            )) as *mut c_void;
+            let handler_id = g_signal_connect_data(
                 custom as *mut c_void,
                 c"read".as_ptr(),
                 read_cb,
@@ -357,11 +446,12 @@ impl Source {
                 Some(drop_custom_read_state),
                 0,
             );
-            Ok(Self {
-                ptr: custom as *mut VipsSource,
-                seekable: false,
-                custom_state: Some(state),
-            })
+            if handler_id == 0 {
+                // GLib did not register the closure, so `drop_custom_read_state` will never run.
+                drop(Arc::from_raw(user_data as *const Mutex<CustomReadState>));
+                return Err(vips_error("open"));
+            }
+            Ok(source)
         }
     }
 
@@ -382,12 +472,17 @@ impl Source {
     /// The name of the loader libvips would use, such as `jpegload_source`. This
     /// only looks at the first bytes, so it's safe to call before deciding
     /// whether to let the loader's parser anywhere near the input.
-    pub(crate) fn loader(&self) -> Result<String> {
+    pub(crate) fn loader(&self, cancel: Option<&CancelToken>) -> Result<String> {
         unsafe {
             let class = vips_foreign_find_load_source(self.ptr);
             if class.is_null() {
                 if let Some(error) = self.take_io_error() {
+                    clear_errors();
                     return Err(SharpError::StreamIo(error));
+                }
+                if let Some(reason) = cancel.and_then(CancelToken::reason) {
+                    clear_errors();
+                    return Err(reason.into_error());
                 }
                 return Err(vips_error("load"));
             }
@@ -436,6 +531,8 @@ unsafe impl Send for ActiveState {}
 #[derive(Clone)]
 pub(crate) struct CancelToken {
     state: Arc<Mutex<ActiveState>>,
+    #[cfg(feature = "tokio")]
+    notify: Arc<tokio::sync::Notify>,
 }
 
 impl CancelToken {
@@ -445,22 +542,33 @@ impl CancelToken {
                 reason: None,
                 image: None,
             })),
+            #[cfg(feature = "tokio")]
+            notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
     /// Marks the token cancelled with `reason` and, if a `VipsImage` is
     /// currently evaluating, signals `libvips` to abort it immediately.
     pub(crate) fn cancel(&self, reason: CancelReason) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.reason.is_none() {
-            state.reason = Some(reason);
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.reason.is_none() {
+                state.reason = Some(reason);
+            }
+            if let Some(ptr) = state.image {
+                // SAFETY: Holding the mutex prevents `KillGuard::drop` from
+                // completing, which in turn prevents `Image::drop` from calling
+                // `g_object_unref` on `ptr`.
+                unsafe { vips_image_set_kill(ptr, 1) };
+            }
         }
-        if let Some(ptr) = state.image {
-            // SAFETY: Holding the mutex prevents `KillGuard::drop` from
-            // completing, which in turn prevents `Image::drop` from calling
-            // `g_object_unref` on `ptr`.
-            unsafe { vips_image_set_kill(ptr, 1) };
-        }
+        #[cfg(feature = "tokio")]
+        self.notify.notify_waiters();
+    }
+
+    #[cfg(feature = "tokio")]
+    pub(crate) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.notify.notified()
     }
 
     /// Returns the cancellation error if this token has already been triggered.
@@ -527,6 +635,33 @@ impl Drop for Image {
     }
 }
 
+/// RAII owner for a [`VipsArrayDouble`] allocated by `vips_array_double_new`.
+struct DoubleArray {
+    ptr: *mut VipsArrayDouble,
+}
+
+impl DoubleArray {
+    fn new(values: &[f64]) -> Result<Self> {
+        let len = c_int::try_from(values.len())
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| {
+                SharpError::InvalidArgument("colour array length is invalid".to_string())
+            })?;
+        let ptr = unsafe { vips_array_double_new(values.as_ptr(), len) };
+        if ptr.is_null() {
+            return Err(vips_error("array"));
+        }
+        Ok(Self { ptr })
+    }
+}
+
+impl Drop for DoubleArray {
+    fn drop(&mut self) {
+        unsafe { vips_area_unref(self.ptr) };
+    }
+}
+
 /// Runs an operation that produces an image through an out pointer.
 fn operation(name: &'static str, call: impl FnOnce(*mut *mut VipsImage) -> c_int) -> Result<Image> {
     let mut out = null_mut();
@@ -539,11 +674,20 @@ fn operation(name: &'static str, call: impl FnOnce(*mut *mut VipsImage) -> c_int
 impl Image {
     /// Reads an image's header. Pixels aren't decoded until something needs them.
     /// `options` is a libvips option string such as `access=sequential,shrink=4`.
-    pub(crate) fn load(source: &Source, options: &CStr) -> Result<Self> {
+    pub(crate) fn load(
+        source: &Source,
+        options: &CStr,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Self> {
         let ptr = unsafe { vips_image_new_from_source(source.ptr, options.as_ptr(), END) };
         if ptr.is_null() {
             if let Some(error) = source.take_io_error() {
+                clear_errors();
                 return Err(SharpError::StreamIo(error));
+            }
+            if let Some(reason) = cancel.and_then(CancelToken::reason) {
+                clear_errors();
+                return Err(reason.into_error());
             }
             return Err(vips_error("load"));
         }
@@ -667,9 +811,9 @@ impl Image {
         height: i32,
         background: &[f64],
     ) -> Result<Self> {
+        let colour = DoubleArray::new(background)?;
         operation("embed", |out| unsafe {
-            let colour = vips_array_double_new(background.as_ptr(), background.len() as c_int);
-            let status = vips_embed(
+            vips_embed(
                 self.ptr,
                 out,
                 left,
@@ -679,11 +823,9 @@ impl Image {
                 c"extend".as_ptr(),
                 VIPS_EXTEND_BACKGROUND,
                 c"background".as_ptr(),
-                colour,
+                colour.ptr,
                 END,
-            );
-            vips_area_unref(colour);
-            status
+            )
         })
     }
 
@@ -697,11 +839,16 @@ impl Image {
     /// Rotates by an arbitrary clockwise angle in degrees, filling exposed corners
     /// with `background`.
     pub(crate) fn rotate_angle(&self, angle: f64, background: &[f64]) -> Result<Self> {
+        let colour = DoubleArray::new(background)?;
         operation("rotate", |out| unsafe {
-            let colour = vips_array_double_new(background.as_ptr(), background.len() as c_int);
-            let status = vips_rotate(self.ptr, out, angle, c"background".as_ptr(), colour, END);
-            vips_area_unref(colour);
-            status
+            vips_rotate(
+                self.ptr,
+                out,
+                angle,
+                c"background".as_ptr(),
+                colour.ptr,
+                END,
+            )
         })
     }
 
@@ -712,11 +859,11 @@ impl Image {
         background: Option<&[f64]>,
     ) -> Result<(i32, i32, i32, i32)> {
         let (mut left, mut top, mut width, mut height) = (0, 0, 0, 0);
-        let status = unsafe {
-            match background {
-                Some(bg) => {
-                    let colour = vips_array_double_new(bg.as_ptr(), bg.len() as c_int);
-                    let status = vips_find_trim(
+        let status = match background {
+            Some(bg) => {
+                let colour = DoubleArray::new(bg)?;
+                unsafe {
+                    vips_find_trim(
                         self.ptr,
                         &mut left,
                         &mut top,
@@ -725,13 +872,13 @@ impl Image {
                         c"threshold".as_ptr(),
                         threshold,
                         c"background".as_ptr(),
-                        colour,
+                        colour.ptr,
                         END,
-                    );
-                    vips_area_unref(colour);
-                    status
+                    )
                 }
-                None => vips_find_trim(
+            }
+            None => unsafe {
+                vips_find_trim(
                     self.ptr,
                     &mut left,
                     &mut top,
@@ -740,8 +887,8 @@ impl Image {
                     c"threshold".as_ptr(),
                     threshold,
                     END,
-                ),
-            }
+                )
+            },
         };
         if status != 0 {
             return Err(vips_error("trim"));
@@ -754,11 +901,9 @@ impl Image {
         if !self.has_alpha() {
             return operation("copy", |out| unsafe { vips_copy(self.ptr, out, END) });
         }
+        let colour = DoubleArray::new(background)?;
         operation("flatten", |out| unsafe {
-            let colour = vips_array_double_new(background.as_ptr(), background.len() as c_int);
-            let status = vips_flatten(self.ptr, out, c"background".as_ptr(), colour, END);
-            vips_area_unref(colour);
-            status
+            vips_flatten(self.ptr, out, c"background".as_ptr(), colour.ptr, END)
         })
     }
 
@@ -1048,24 +1193,30 @@ impl Image {
         save_string: &CStr,
         cancel: Option<&CancelToken>,
     ) -> Result<Vec<u8>> {
+        struct GMem(*mut c_void);
+        impl Drop for GMem {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe { g_free(self.0) };
+                }
+            }
+        }
+
         let _guard = match cancel {
             Some(token) => Some(token.attach(self)?),
             None => None,
         };
-        let mut buffer: *mut c_void = null_mut();
+        let mut buffer = GMem(null_mut());
         let mut length = 0;
         unsafe {
             let status = vips_image_write_to_buffer(
                 self.ptr,
                 save_string.as_ptr(),
-                &mut buffer,
+                &mut buffer.0,
                 &mut length,
                 END,
             );
-            if status != 0 || buffer.is_null() {
-                if !buffer.is_null() {
-                    g_free(buffer);
-                }
+            if status != 0 || buffer.0.is_null() {
                 if let Some(reason) = cancel.and_then(CancelToken::reason) {
                     clear_errors();
                     return Err(reason.into_error());
@@ -1073,13 +1224,10 @@ impl Image {
                 return Err(vips_error("process"));
             }
             if let Some(reason) = cancel.and_then(CancelToken::reason) {
-                g_free(buffer);
                 clear_errors();
                 return Err(reason.into_error());
             }
-            let bytes = std::slice::from_raw_parts(buffer as *const u8, length).to_vec();
-            g_free(buffer);
-            Ok(bytes)
+            Ok(std::slice::from_raw_parts(buffer.0 as *const u8, length).to_vec())
         }
     }
 
@@ -1098,6 +1246,7 @@ impl Image {
         let mut state = Box::new(CustomWriteState {
             writer,
             error: None,
+            aborted: false,
         });
         let state_ptr = (&mut *state) as *mut CustomWriteState<'_> as *mut c_void;
         let target = Target::new_custom(state_ptr)?;
@@ -1114,6 +1263,7 @@ impl Image {
         drop(target);
 
         if let Some(error) = state.error.take() {
+            clear_errors();
             return Err(SharpError::StreamIo(error));
         }
         if let Some(reason) = cancel.and_then(CancelToken::reason) {
@@ -1130,10 +1280,15 @@ impl Image {
 struct CustomWriteState<'a> {
     writer: &'a mut dyn std::io::Write,
     error: Option<std::io::Error>,
+    aborted: bool,
 }
 
 impl CustomWriteState<'_> {
     fn set_error(&mut self, error: std::io::Error) {
+        if is_aborted_by_cancel(&error) {
+            self.aborted = true;
+            return;
+        }
         if self.error.is_none() {
             self.error = Some(error);
         }
@@ -1154,17 +1309,17 @@ unsafe extern "C" fn custom_target_write(
             return -1;
         }
         let state = &mut *(user_data as *mut CustomWriteState<'_>);
-        if state.error.is_some() {
+        if state.error.is_some() || state.aborted {
             return -1;
         }
-        let Ok(len) = usize::try_from(length) else {
+        let Ok(len) = isize::try_from(length) else {
             state.set_error(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "write length exceeds usize",
+                "write length exceeds isize",
             ));
             return -1;
         };
-        let slice = std::slice::from_raw_parts(data as *const u8, len);
+        let slice = std::slice::from_raw_parts(data as *const u8, len as usize);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             state.writer.write_all(slice)
         }));
@@ -1191,7 +1346,7 @@ unsafe extern "C" fn custom_target_end(
             return -1;
         }
         let state = &mut *(user_data as *mut CustomWriteState<'_>);
-        if state.error.is_some() {
+        if state.error.is_some() || state.aborted {
             return -1;
         }
         let result =
@@ -1227,6 +1382,7 @@ impl Target {
             if ptr.is_null() {
                 return Err(vips_error("process"));
             }
+            let target = Self { ptr };
             let write_cb: GCallback = std::mem::transmute::<
                 unsafe extern "C" fn(
                     *mut VipsTargetCustom,
@@ -1236,27 +1392,84 @@ impl Target {
                 ) -> gint64,
                 GCallback,
             >(custom_target_write);
-            g_signal_connect_data(
+            if g_signal_connect_data(
                 ptr as *mut c_void,
                 c"write".as_ptr(),
                 write_cb,
                 state_ptr,
                 None,
                 0,
-            );
+            ) == 0
+            {
+                return Err(vips_error("process"));
+            }
             let end_cb: GCallback = std::mem::transmute::<
                 unsafe extern "C" fn(*mut VipsTargetCustom, *mut c_void) -> c_int,
                 GCallback,
             >(custom_target_end);
-            g_signal_connect_data(
+            if g_signal_connect_data(
                 ptr as *mut c_void,
                 c"end".as_ptr(),
                 end_cb,
                 state_ptr,
                 None,
                 0,
-            );
-            Ok(Self { ptr })
+            ) == 0
+            {
+                return Err(vips_error("process"));
+            }
+            Ok(target)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn double_array_rejects_empty_slice_without_calling_vips_area_unref_on_null() {
+        init().unwrap();
+        let err = DoubleArray::new(&[]);
+        assert!(matches!(err, Err(SharpError::InvalidArgument(_))));
+        let valid = DoubleArray::new(&[0.0, 128.0, 255.0]).unwrap();
+        assert!(!valid.ptr.is_null());
+    }
+
+    #[test]
+    fn with_vips_clears_log_tls_on_panic_and_ignores_logs_outside_pipeline() {
+        init().unwrap();
+        LAST_LOG_MESSAGE.with(|last| *last.borrow_mut() = None);
+
+        unsafe {
+            remember_log_message(
+                c"VIPS".as_ptr(),
+                G_LOG_LEVEL_WARNING,
+                c"outside pipeline".as_ptr(),
+                null_mut(),
+            );
+        }
+        assert!(LAST_LOG_MESSAGE.with(|last| last.borrow().is_none()));
+
+        let panicked = std::panic::catch_unwind(|| {
+            let _ = with_vips::<()>(|| {
+                unsafe {
+                    remember_log_message(
+                        c"VIPS".as_ptr(),
+                        G_LOG_LEVEL_WARNING,
+                        c"inside pipeline".as_ptr(),
+                        null_mut(),
+                    );
+                }
+                assert_eq!(
+                    LAST_LOG_MESSAGE.with(|last| last.borrow().clone()),
+                    Some("inside pipeline".to_string())
+                );
+                panic!("simulated unwind");
+            });
+        });
+        assert!(panicked.is_err());
+        assert_eq!(WITH_VIPS_DEPTH.with(|d| d.get()), 0);
+        assert!(LAST_LOG_MESSAGE.with(|last| last.borrow().is_none()));
     }
 }

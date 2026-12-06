@@ -57,7 +57,9 @@ impl Watchdog {
             .spawn(move || {
                 let (lock, cvar) = &*thread_state;
                 let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                let deadline = Instant::now() + duration;
+                let Some(deadline) = Instant::now().checked_add(duration) else {
+                    return;
+                };
                 while !*done {
                     let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                         break;
@@ -159,7 +161,9 @@ fn run_with_encoder<T>(
     validate(sharp)?;
     check_cancel(external_cancel.as_ref())?;
 
-    let deadline = sharp.timeout.map(|duration| Instant::now() + duration);
+    let deadline = sharp
+        .timeout
+        .and_then(|duration| Instant::now().checked_add(duration));
     let _permit = acquire_pipeline(deadline).ok_or(SharpError::TimedOut)?;
     check_cancel(external_cancel.as_ref())?;
 
@@ -183,11 +187,11 @@ fn run_with_encoder<T>(
     let output = with_vips(|| {
         let cancel_ref = cancel.as_ref();
         check_cancel(cancel_ref)?;
-        let Opened { source, _svg_lock } = open(sharp)?;
+        let Opened { source, _svg_lock } = open(sharp, cancel_ref)?;
         let result = (|| {
             let mut base_options = load_options(sharp);
             if sharp.animated
-                && let Ok(loader) = source.loader()
+                && let Ok(loader) = source.loader(cancel_ref)
                 && matches!(format_name(&loader), "gif" | "webp")
             {
                 base_options.push_str(",n=-1");
@@ -195,6 +199,7 @@ fn run_with_encoder<T>(
             let input = Image::load(
                 &source,
                 &CString::new(base_options.as_str()).expect("no NUL bytes"),
+                cancel_ref,
             )?;
             check_input_limits(&input, sharp)?;
             let format = match sharp.format.or(preferred) {
@@ -217,9 +222,13 @@ fn run_with_encoder<T>(
                 match shrink_on_load_option(&input, orientation, sharp)? {
                     Some(shrink) => {
                         check_cancel(cancel_ref)?;
+                        drop(input);
                         let options = format!("{base_options},{shrink}");
-                        let reloaded =
-                            Image::load(&source, &CString::new(options).expect("no NUL bytes"))?;
+                        let reloaded = Image::load(
+                            &source,
+                            &CString::new(options).expect("no NUL bytes"),
+                            cancel_ref,
+                        )?;
                         // SVG is rendered at the new scale, which can make it larger.
                         check_input_limits(&reloaded, sharp)?;
                         reloaded
@@ -258,7 +267,14 @@ fn run_with_encoder<T>(
             encode(&image, &save_string, cancel_ref)
         })();
         if let Some(error) = source.take_io_error() {
+            clear_errors();
             return Err(SharpError::StreamIo(error));
+        }
+        if result.is_err()
+            && let Some(reason) = cancel_ref.and_then(CancelToken::reason)
+        {
+            clear_errors();
+            return Err(reason.into_error());
         }
         result
     });
@@ -271,10 +287,20 @@ fn run_with_encoder<T>(
 }
 
 pub(crate) fn metadata(sharp: &Sharp) -> Result<Metadata> {
-    with_vips(|| {
-        let Opened { source, _svg_lock } = open(sharp)?;
+    metadata_cancellable(sharp, None)
+}
+
+#[cfg_attr(not(feature = "tokio"), allow(dead_code))]
+pub(crate) fn metadata_cancellable(
+    sharp: &Sharp,
+    external_cancel: Option<CancelToken>,
+) -> Result<Metadata> {
+    let cancel_ref = external_cancel.as_ref();
+    let output = with_vips(|| {
+        check_cancel(cancel_ref)?;
+        let Opened { source, _svg_lock } = open(sharp, cancel_ref)?;
         let result = (|| {
-            let image = Image::load(&source, c"")?;
+            let image = Image::load(&source, c"", cancel_ref)?;
             Ok(Metadata {
                 format: image
                     .loader()
@@ -291,10 +317,21 @@ pub(crate) fn metadata(sharp: &Sharp) -> Result<Metadata> {
             })
         })();
         if let Some(error) = source.take_io_error() {
+            clear_errors();
             return Err(SharpError::StreamIo(error));
         }
+        if result.is_err()
+            && let Some(reason) = cancel_ref.and_then(CancelToken::reason)
+        {
+            clear_errors();
+            return Err(reason.into_error());
+        }
         result
-    })
+    });
+    if output.is_ok() {
+        clear_errors();
+    }
+    output
 }
 
 fn check_input_limits(image: &Image, sharp: &Sharp) -> Result<()> {
@@ -368,11 +405,16 @@ struct Opened {
 }
 
 /// Opens the input, checking its format before any parser runs.
-fn open(sharp: &Sharp) -> Result<Opened> {
-    open_input(&sharp.input, sharp.allow_svg, false)
+fn open(sharp: &Sharp, cancel: Option<&CancelToken>) -> Result<Opened> {
+    open_input(&sharp.input, sharp.allow_svg, false, cancel)
 }
 
-fn open_input(input: &Input, allow_svg: bool, svg_locked: bool) -> Result<Opened> {
+fn open_input(
+    input: &Input,
+    allow_svg: bool,
+    svg_locked: bool,
+    cancel: Option<&CancelToken>,
+) -> Result<Opened> {
     let source = match input {
         Input::Path(path) => Source::from_path(path)?,
         Input::Bytes(bytes) if bytes.is_empty() => {
@@ -381,22 +423,13 @@ fn open_input(input: &Input, allow_svg: bool, svg_locked: bool) -> Result<Opened
             ));
         }
         Input::Bytes(bytes) => Source::from_bytes(bytes)?,
-        Input::Reader(reader) => {
-            let reader = reader
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-                .ok_or_else(|| {
-                    SharpError::InvalidArgument(
-                        "input reader has already been consumed; a reader-backed pipeline can only be executed once"
-                            .to_string(),
-                    )
-                })?;
+        Input::Reader(slot) => {
+            let reader = slot.take(cancel)?;
             Source::from_reader(reader)?
         }
     };
 
-    let loader = source.loader()?;
+    let loader = source.loader(cancel)?;
     let format = format_name(&loader);
     let _svg_lock = if format == "svg" && allow_svg {
         if svg_locked {
@@ -407,6 +440,7 @@ fn open_input(input: &Input, allow_svg: bool, svg_locked: bool) -> Result<Opened
     } else if ACCEPTED_FORMATS.contains(&format) {
         None
     } else {
+        clear_errors();
         return Err(SharpError::UnsupportedInput {
             format: format.to_string(),
         });
@@ -868,9 +902,13 @@ fn apply_composite(
     let Opened {
         source,
         _svg_lock: _ov_svg_lock,
-    } = open_input(&overlay.input, sharp.allow_svg, base_has_svg_lock)?;
+    } = open_input(&overlay.input, sharp.allow_svg, base_has_svg_lock, cancel)?;
     let options = load_options(sharp);
-    let ov = Image::load(&source, &CString::new(options).expect("no NUL bytes"))?;
+    let ov = Image::load(
+        &source,
+        &CString::new(options).expect("no NUL bytes"),
+        cancel,
+    )?;
     check_input_limits(&ov, sharp)?;
     let mut ov = to_working_colourspace(ov)?.into_srgb()?;
     if let Some(opacity) = overlay.opacity

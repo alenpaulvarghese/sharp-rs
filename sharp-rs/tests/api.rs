@@ -1684,6 +1684,17 @@ mod timeout {
     }
 
     #[test]
+    fn extreme_duration_max_timeout_does_not_panic() {
+        let bytes = Sharp::from_bytes(solid_png(16, 16))
+            .resize(8, 8)
+            .timeout(Duration::MAX)
+            .png()
+            .to_vec()
+            .unwrap();
+        assert!(bytes.starts_with(b"\x89PNG"));
+    }
+
+    #[test]
     fn generous_timeout_succeeds_for_to_vec_and_to_file() {
         let bytes = Sharp::from_bytes(solid_png(32, 32))
             .resize(16, 16)
@@ -1935,6 +1946,68 @@ mod streaming {
         let first = pipeline.clone().to_vec();
         assert!(first.is_ok());
         invalid_argument(pipeline.to_vec());
+    }
+
+    #[test]
+    fn reader_drops_cleanly_when_unused_cloned_or_panicking() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct DropTrackedReader {
+            drops: Arc<AtomicUsize>,
+            panic_on_read: bool,
+        }
+        impl Read for DropTrackedReader {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                if self.panic_on_read {
+                    panic!("reader panic");
+                }
+                Ok(0)
+            }
+        }
+        impl Drop for DropTrackedReader {
+            fn drop(&mut self) {
+                self.drops.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        // Unused (dropped without running), including clones.
+        let drops = Arc::new(AtomicUsize::new(0));
+        let pipeline = Sharp::from_reader(DropTrackedReader {
+            drops: Arc::clone(&drops),
+            panic_on_read: false,
+        });
+        let clone = pipeline.clone();
+        drop(pipeline);
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        drop(clone);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        // Panicking reader converts to StreamIo and still drops once.
+        let panic_drops = Arc::new(AtomicUsize::new(0));
+        let res = Sharp::from_reader(DropTrackedReader {
+            drops: Arc::clone(&panic_drops),
+            panic_on_read: true,
+        })
+        .png()
+        .to_vec();
+        assert!(matches!(res, Err(SharpError::StreamIo(_))), "{res:?}");
+        assert_eq!(panic_drops.load(Ordering::SeqCst), 1);
+
+        // Panicking writer converts to StreamIo cleanly.
+        struct PanickingWriter;
+        impl Write for PanickingWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                panic!("writer panic");
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let wres = Sharp::from_bytes(solid_png(8, 8))
+            .png()
+            .to_writer(PanickingWriter);
+        assert!(matches!(wres, Err(SharpError::StreamIo(_))), "{wres:?}");
     }
 
     #[test]

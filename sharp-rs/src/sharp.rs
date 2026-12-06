@@ -2,8 +2,9 @@
 
 use crate::error::{Result, SharpError};
 use crate::pipeline;
+use crate::vips::CancelToken;
 #[cfg(feature = "tokio")]
-use crate::vips::{CancelReason, CancelToken};
+use crate::vips::{CancelReason, cancelled_io_error};
 use sharp_rs_sys::{
     VIPS_ANGLE_D90, VIPS_ANGLE_D180, VIPS_ANGLE_D270, VIPS_BLEND_MODE_ADD, VIPS_BLEND_MODE_ATOP,
     VIPS_BLEND_MODE_CLEAR, VIPS_BLEND_MODE_COLOUR_BURN, VIPS_BLEND_MODE_COLOUR_DODGE,
@@ -19,7 +20,7 @@ use std::fmt;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// Matches Node `sharp`'s default input limit (`16383 * 16383` pixels) so
@@ -370,10 +371,48 @@ impl Overlay {
 }
 
 #[derive(Clone)]
+pub(crate) struct ReaderSlot {
+    reader: Arc<Mutex<Option<Box<dyn Read + Send>>>>,
+    #[cfg(feature = "tokio")]
+    cancel: Arc<Mutex<Option<CancelToken>>>,
+}
+
+impl ReaderSlot {
+    fn new(reader: Box<dyn Read + Send>) -> Self {
+        Self {
+            reader: Arc::new(Mutex::new(Some(reader))),
+            #[cfg(feature = "tokio")]
+            cancel: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub(crate) fn take(&self, cancel: Option<&CancelToken>) -> Result<Box<dyn Read + Send>> {
+        let reader = self
+            .reader
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or_else(|| {
+                SharpError::InvalidArgument(
+                    "input reader has already been consumed; a reader-backed pipeline can only be executed once"
+                        .to_string(),
+                )
+            })?;
+        #[cfg(feature = "tokio")]
+        if let Some(token) = cancel {
+            *self.cancel.lock().unwrap_or_else(PoisonError::into_inner) = Some(token.clone());
+        }
+        #[cfg(not(feature = "tokio"))]
+        let _ = cancel;
+        Ok(reader)
+    }
+}
+
+#[derive(Clone)]
 pub(crate) enum Input {
     Path(PathBuf),
     Bytes(Arc<Vec<u8>>),
-    Reader(Arc<Mutex<Option<Box<dyn Read + Send>>>>),
+    Reader(ReaderSlot),
 }
 
 impl fmt::Debug for Input {
@@ -569,7 +608,7 @@ impl Sharp {
     /// # }
     /// ```
     pub fn from_reader(reader: impl Read + Send + 'static) -> Self {
-        Self::new(Input::Reader(Arc::new(Mutex::new(Some(Box::new(reader))))))
+        Self::new(Input::Reader(ReaderSlot::new(Box::new(reader))))
     }
 
     fn set_resize(mut self, resize: Resize) -> Self {
@@ -1162,6 +1201,22 @@ impl Sharp {
     }
 }
 
+struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Writes through a temporary file, so a failure part-way (such as a full disk)
 /// can't destroy an existing image or leave a truncated one behind.
 fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1189,7 +1244,7 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         options.mode(existing.permissions().mode() & 0o777);
     }
-    let mut file = match options.open(&temporary) {
+    let file = match options.open(&temporary) {
         Ok(file) => file,
         // A file can be writable in a directory that isn't.
         Err(error) if error.kind() == ErrorKind::PermissionDenied && target.is_file() => {
@@ -1197,17 +1252,19 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         }
         Err(error) => return Err(error),
     };
-    let written = file.write_all(bytes).and_then(|()| {
-        drop(file);
-        if let Ok(existing) = std::fs::metadata(&target) {
-            std::fs::set_permissions(&temporary, existing.permissions())?;
-        }
-        std::fs::rename(&temporary, &target)
-    });
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+    // Declared before `file` is dropped so the file handle is closed before
+    // `TempFileGuard::drop` unlinks it (required on Windows if write_all fails).
+    let mut temp_guard = TempFileGuard(Some(temporary.clone()));
+    {
+        let mut file = file;
+        file.write_all(bytes)?;
     }
-    written
+    if let Ok(existing) = std::fs::metadata(&target) {
+        std::fs::set_permissions(&temporary, existing.permissions())?;
+    }
+    std::fs::rename(&temporary, &target)?;
+    temp_guard.disarm();
+    Ok(())
 }
 
 fn format_from_extension(path: &Path) -> Result<Format> {
@@ -1271,7 +1328,16 @@ impl Sharp {
     /// ```
     pub fn from_async_reader(reader: impl tokio::io::AsyncRead + Unpin + Send + 'static) -> Self {
         let handle = tokio::runtime::Handle::try_current().ok();
-        Self::from_reader(AsyncReadBridge { reader, handle })
+        let cancel = Arc::new(Mutex::new(None));
+        let bridge = AsyncReadBridge {
+            reader,
+            handle,
+            cancel: Arc::clone(&cancel),
+        };
+        Self::new(Input::Reader(ReaderSlot {
+            reader: Arc::new(Mutex::new(Some(Box::new(bridge)))),
+            cancel,
+        }))
     }
 
     /// Reads header metadata asynchronously on Tokio's blocking pool; see [`metadata`](Self::metadata).
@@ -1282,7 +1348,8 @@ impl Sharp {
     /// [`SharpError::TaskFailed`] if the blocking task panics or is cancelled.
     pub async fn metadata_async(&self) -> Result<Metadata> {
         let sharp = self.clone();
-        run_blocking(move || sharp.metadata()).await
+        run_blocking_cancellable(move |cancel| pipeline::metadata_cancellable(&sharp, Some(cancel)))
+            .await
     }
 
     /// Executes the pipeline asynchronously and returns the encoded bytes; see [`to_vec`](Self::to_vec).
@@ -1391,10 +1458,20 @@ impl Sharp {
     ) -> Result<()> {
         let handle = tokio::runtime::Handle::current();
         run_blocking_cancellable(move |cancel| {
-            let mut bridge = AsyncWriteBridge { writer, handle };
+            let mut bridge = AsyncWriteBridge {
+                writer,
+                handle,
+                cancel: cancel.clone(),
+            };
             pipeline::run_to_writer_cancellable(&self, None, &mut bridge, Some(cancel.clone()))?;
             cancel.check()?;
-            bridge.shutdown().map_err(SharpError::StreamIo)
+            bridge.shutdown().map_err(|err| {
+                if let Some(reason) = cancel.reason() {
+                    reason.into_error()
+                } else {
+                    SharpError::StreamIo(err)
+                }
+            })
         })
         .await
     }
@@ -1426,9 +1503,42 @@ impl Drop for CancelOnDrop {
 }
 
 #[cfg(feature = "tokio")]
+fn block_on_cancellable<T>(
+    handle: &tokio::runtime::Handle,
+    cancel: Option<&CancelToken>,
+    mut op: impl FnMut(&mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<T>>,
+) -> std::io::Result<T> {
+    use std::future::Future;
+    use std::task::Poll;
+
+    handle.block_on(async {
+        let notified = cancel.map(CancelToken::notified);
+        let mut notified = std::pin::pin!(notified);
+        std::future::poll_fn(|cx| {
+            if let Some(token) = cancel {
+                if token.reason().is_some() {
+                    return Poll::Ready(Err(cancelled_io_error()));
+                }
+                if let Some(n) = notified.as_mut().as_pin_mut()
+                    && n.poll(cx).is_ready()
+                {
+                    notified.set(None);
+                }
+                if token.reason().is_some() {
+                    return Poll::Ready(Err(cancelled_io_error()));
+                }
+            }
+            op(cx)
+        })
+        .await
+    })
+}
+
+#[cfg(feature = "tokio")]
 struct AsyncReadBridge<R> {
     reader: R,
     handle: Option<tokio::runtime::Handle>,
+    cancel: Arc<Mutex<Option<CancelToken>>>,
 }
 
 #[cfg(feature = "tokio")]
@@ -1442,7 +1552,12 @@ impl<R: tokio::io::AsyncRead + Unpin> Read for AsyncReadBridge<R> {
                 )
             })?,
         };
-        handle.block_on(std::future::poll_fn(|cx| {
+        let cancel = self
+            .cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        block_on_cancellable(&handle, cancel.as_ref(), |cx| {
             let mut read_buf = tokio::io::ReadBuf::new(buf);
             match std::pin::Pin::new(&mut self.reader).poll_read(cx, &mut read_buf) {
                 std::task::Poll::Ready(Ok(())) => {
@@ -1451,7 +1566,7 @@ impl<R: tokio::io::AsyncRead + Unpin> Read for AsyncReadBridge<R> {
                 std::task::Poll::Ready(Err(err)) => std::task::Poll::Ready(Err(err)),
                 std::task::Poll::Pending => std::task::Poll::Pending,
             }
-        }))
+        })
     }
 }
 
@@ -1459,45 +1574,31 @@ impl<R: tokio::io::AsyncRead + Unpin> Read for AsyncReadBridge<R> {
 struct AsyncWriteBridge<W> {
     writer: W,
     handle: tokio::runtime::Handle,
+    cancel: CancelToken,
 }
 
 #[cfg(feature = "tokio")]
 impl<W: tokio::io::AsyncWrite + Unpin> AsyncWriteBridge<W> {
     fn shutdown(&mut self) -> std::io::Result<()> {
-        self.handle.block_on(std::future::poll_fn(|cx| {
+        block_on_cancellable(&self.handle, Some(&self.cancel), |cx| {
             std::pin::Pin::new(&mut self.writer).poll_shutdown(cx)
-        }))
+        })
     }
 }
 
 #[cfg(feature = "tokio")]
 impl<W: tokio::io::AsyncWrite + Unpin> Write for AsyncWriteBridge<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.handle.block_on(std::future::poll_fn(|cx| {
+        block_on_cancellable(&self.handle, Some(&self.cancel), |cx| {
             std::pin::Pin::new(&mut self.writer).poll_write(cx, buf)
-        }))
+        })
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.handle.block_on(std::future::poll_fn(|cx| {
+        block_on_cancellable(&self.handle, Some(&self.cancel), |cx| {
             std::pin::Pin::new(&mut self.writer).poll_flush(cx)
-        }))
+        })
     }
-}
-
-#[cfg(feature = "tokio")]
-async fn run_blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T> {
-    let permit = crate::limits::ASYNC_PIPELINES.acquire().await;
-    // Held by the work rather than this future, as cancelling the future doesn't
-    // stop work that has started.
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        work()
-    })
-    .await
-    .map_err(|error| SharpError::TaskFailed(error.to_string()))?
 }
 
 #[cfg(feature = "tokio")]

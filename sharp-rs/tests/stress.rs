@@ -1806,6 +1806,267 @@ isolated! {
     }
 }
 
+isolated! {
+    /// `StreamIo`, `UnsupportedInput`, and `metadata()` on damaged headers must
+    /// leave the process-wide libvips error buffer empty so later failures never
+    /// inherit stale error text.
+    fn stream_io_and_metadata_leave_libvips_error_buffer_empty() {
+        use std::io::{self, Read, Write};
+
+        struct FailImmediately;
+        impl Read for FailImmediately {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "boom"))
+            }
+        }
+        struct FailWrite;
+        impl Write for FailWrite {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "boom"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        struct FailFlush;
+        impl Write for FailFlush {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::new(io::ErrorKind::WriteZero, "flush boom"))
+            }
+        }
+
+        let _ = Sharp::from_bytes(solid_png(8, 8)).metadata().unwrap();
+        take_vips_error_buffer();
+        let objects = live_objects();
+
+        let err = Sharp::from_reader(FailImmediately).png().to_vec();
+        assert!(matches!(err, Err(SharpError::StreamIo(_))), "{err:?}");
+        assert_eq!(take_vips_error_buffer(), "", "from_reader StreamIo polluted error buffer");
+
+        let err = Sharp::from_bytes(solid_png(16, 16)).png().to_writer(FailWrite);
+        assert!(matches!(err, Err(SharpError::StreamIo(_))), "{err:?}");
+        assert_eq!(take_vips_error_buffer(), "", "to_writer write StreamIo polluted error buffer");
+
+        let err = Sharp::from_bytes(solid_png(16, 16)).png().to_writer(FailFlush);
+        assert!(matches!(err, Err(SharpError::StreamIo(_))), "{err:?}");
+        assert_eq!(take_vips_error_buffer(), "", "to_writer flush StreamIo polluted error buffer");
+
+        let err = Sharp::from_bytes(svg()).png().to_vec();
+        assert!(matches!(err, Err(SharpError::UnsupportedInput { .. })), "{err:?}");
+        assert_eq!(take_vips_error_buffer(), "", "UnsupportedInput polluted error buffer");
+
+        let mut truncated_jpeg = inputs().jpeg.clone();
+        truncated_jpeg.truncate(truncated_jpeg.len() / 2);
+        let _ = Sharp::from_bytes(truncated_jpeg).metadata();
+        assert_eq!(take_vips_error_buffer(), "", "metadata polluted error buffer");
+
+        assert_eq!(live_objects(), objects, "libvips objects leaked");
+    }
+}
+
+isolated! {
+    /// `to_writer` timeout aborts `VipsTargetCustom` cleanly with zero object or buffer leaks.
+    fn to_writer_timeout_aborts_cleanly_without_leaks() {
+        set_concurrency(2).unwrap();
+        let run_once = || {
+            let mut out = Vec::new();
+            let err = Sharp::from_bytes(solid_png(64, 64))
+                .resize(4000, 4000)
+                .blur(40.0)
+                .timeout(Duration::from_millis(25))
+                .png()
+                .to_writer(&mut out);
+            assert!(matches!(err, Err(SharpError::TimedOut)), "{err:?}");
+            assert_eq!(take_vips_error_buffer(), "");
+        };
+
+        run_once();
+        let objects = live_objects();
+        let (allocations, bytes) = wait_for_tracked_allocs();
+        for _ in 0..4 {
+            run_once();
+        }
+        let _ = Sharp::from_bytes(solid_png(16, 16))
+            .resize(8, 8)
+            .png()
+            .to_vec()
+            .unwrap();
+        assert_eq!(live_objects(), objects, "libvips objects leaked after to_writer timeout");
+        assert_eq!(
+            wait_for_tracked_allocs(),
+            (allocations, bytes),
+            "libvips pixel buffers leaked after to_writer timeout"
+        );
+    }
+}
+
+isolated! {
+    /// Cancelling or timing out a stalled `AsyncReadBridge` / `AsyncWriteBridge`
+    /// (`Poll::Pending`) wakes immediately and does not strand permits, blocking
+    /// threads, or libvips objects.
+    fn stalled_async_reader_and_writer_release_slots_and_drop_on_cancel_or_timeout() {
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+        use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+        struct StalledReader {
+            header: Vec<u8>,
+            pos: usize,
+            dropped: Arc<AtomicBool>,
+        }
+        impl AsyncRead for StalledReader {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                if self.pos < self.header.len() {
+                    let n = (self.header.len() - self.pos).min(buf.remaining());
+                    buf.put_slice(&self.header[self.pos..self.pos + n]);
+                    self.pos += n;
+                    return Poll::Ready(Ok(()));
+                }
+                Poll::Pending
+            }
+        }
+        impl Drop for StalledReader {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+
+        struct StalledWriter {
+            dropped: Arc<AtomicBool>,
+        }
+        impl AsyncWrite for StalledWriter {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                _buf: &[u8],
+            ) -> Poll<std::io::Result<usize>> {
+                Poll::Pending
+            }
+            fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+                Poll::Pending
+            }
+            fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+                Poll::Pending
+            }
+        }
+        impl Drop for StalledWriter {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+
+        set_max_pipelines(1);
+        set_concurrency(1).unwrap();
+        // Warm up libvips before snapshotting live objects.
+        let _ = Sharp::from_bytes(solid_png(16, 16)).png().to_vec().unwrap();
+        let objects = live_objects();
+        let rt = runtime(2);
+
+        within("stalled async reader/writer cancellation", 15, move || {
+            rt.block_on(async {
+                // 1. Stalled reader timed out via Sharp::timeout.
+                let dropped = Arc::new(AtomicBool::new(false));
+                let err = Sharp::from_async_reader(StalledReader {
+                    header: solid_png(32, 32)[..16].to_vec(),
+                    pos: 0,
+                    dropped: Arc::clone(&dropped),
+                })
+                .timeout(Duration::from_millis(40))
+                .png()
+                .to_vec_async()
+                .await;
+                assert!(matches!(err, Err(SharpError::TimedOut)), "{err:?}");
+                assert!(dropped.load(Ordering::SeqCst), "timed-out reader was not dropped");
+
+                // 2. Stalled reader cancelled via future abort (to_vec_async & metadata_async).
+                let dropped = Arc::new(AtomicBool::new(false));
+                let task = tokio::spawn(
+                    Sharp::from_async_reader(StalledReader {
+                        header: Vec::new(),
+                        pos: 0,
+                        dropped: Arc::clone(&dropped),
+                    })
+                    .png()
+                    .to_vec_async(),
+                );
+                sleep(40).await;
+                task.abort();
+                let _ = task.await;
+                // Next single-slot request must finish promptly, proving slot was freed.
+                let ok = Sharp::from_bytes(solid_png(16, 16))
+                    .png()
+                    .to_vec_async()
+                    .await;
+                assert!(ok.is_ok(), "{ok:?}");
+                assert!(dropped.load(Ordering::SeqCst), "cancelled reader was not dropped");
+
+                let meta_dropped = Arc::new(AtomicBool::new(false));
+                let meta_dropped_flag = Arc::clone(&meta_dropped);
+                let meta_task = tokio::spawn(async move {
+                    Sharp::from_async_reader(StalledReader {
+                        header: Vec::new(),
+                        pos: 0,
+                        dropped: meta_dropped_flag,
+                    })
+                    .metadata_async()
+                    .await
+                });
+                sleep(40).await;
+                meta_task.abort();
+                let _ = meta_task.await;
+                let ok = Sharp::from_bytes(solid_png(16, 16))
+                    .png()
+                    .to_vec_async()
+                    .await;
+                assert!(ok.is_ok(), "{ok:?}");
+                assert!(meta_dropped.load(Ordering::SeqCst), "cancelled metadata reader was not dropped");
+
+                // 3. Stalled writer timed out via Sharp::timeout (large enough to flush mid-encode).
+                let w_dropped = Arc::new(AtomicBool::new(false));
+                let w_err = Sharp::from_bytes(noise_png(128))
+                    .timeout(Duration::from_millis(40))
+                    .png()
+                    .to_async_writer(StalledWriter {
+                        dropped: Arc::clone(&w_dropped),
+                    })
+                    .await;
+                assert!(matches!(w_err, Err(SharpError::TimedOut)), "{w_err:?}");
+                assert!(w_dropped.load(Ordering::SeqCst), "timed-out writer was not dropped");
+
+                // 4. Stalled writer cancelled via future abort.
+                let w_dropped = Arc::new(AtomicBool::new(false));
+                let w_task = tokio::spawn(
+                    Sharp::from_bytes(noise_png(128))
+                        .png()
+                        .to_async_writer(StalledWriter {
+                            dropped: Arc::clone(&w_dropped),
+                        }),
+                );
+                sleep(40).await;
+                w_task.abort();
+                let _ = w_task.await;
+                let ok = Sharp::from_bytes(solid_png(16, 16))
+                    .png()
+                    .to_vec_async()
+                    .await;
+                assert!(ok.is_ok(), "{ok:?}");
+                assert!(w_dropped.load(Ordering::SeqCst), "cancelled writer was not dropped");
+            });
+        });
+
+        assert_eq!(take_vips_error_buffer(), "");
+        assert_eq!(live_objects(), objects, "libvips objects leaked after stalled async cancel/timeout");
+        assert_eq!(wait_for_tracked_allocs(), (0, 0), "pixel buffers leaked");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Failing pipelines reported as succeeding
 // ---------------------------------------------------------------------------

@@ -73,8 +73,11 @@ impl Drop for Permit<'_> {
 }
 
 fn default_max_pipelines() -> usize {
-    let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
-    cores.min(DEFAULT_MAX_PIPELINES)
+    static DEFAULT: LazyLock<usize> = LazyLock::new(|| {
+        let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+        cores.min(DEFAULT_MAX_PIPELINES)
+    });
+    *DEFAULT
 }
 
 static PIPELINES: LazyLock<Gate> = LazyLock::new(|| Gate::new(default_max_pipelines()));
