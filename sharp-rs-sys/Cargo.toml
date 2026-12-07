@@ -1,6 +1,6 @@
 [package]
 name = "sharp-rs-sys"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 description = "Raw FFI bindings for libvips, with a pinned prebuilt binary, for sharp-rs"
 license = "Apache-2.0"

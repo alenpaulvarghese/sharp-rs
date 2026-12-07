@@ -2,6 +2,18 @@
 
 All notable changes to `sharp-rs` and `sharp-rs-sys` are documented in this file.
 
+## [0.4.1] - 2026-12-07
+
+### Fixed
+
+- `sharp-rs`: Unblocked stalled `from_async_reader` / `to_async_writer` and `metadata_async` streams on cancellation or timeout via `tokio::sync::Notify` so concurrency permits, blocking threads, and watchdog timers cannot be stranded.
+- `sharp-rs`: Added RAII `DoubleArray` guard with non-empty/bounds/null validation before calling `vips_area_unref` (preventing null dereference in `embed`, `rotate_angle`, `find_trim`, and `flatten`).
+- `sharp-rs`: Checked `g_signal_connect_data` return values in `VipsSourceCustom` / `VipsTargetCustom` and reclaimed `Arc` state on failure.
+- `sharp-rs`: Prevented `LAST_LOG_MESSAGE` TLS string retention on `libvips` worker threads and cleared `vips_error_buffer` on `StreamIo`, `UnsupportedInput`, and `metadata()` paths.
+- `sharp-rs`: Added RAII `TempFileGuard` in `write_atomically` so temporary files are closed before unlinking on Windows errors or panics.
+- `sharp-rs`: Avoided `Instant::now() + Duration::MAX` overflow panics, tightened `isize` slice bounds in streaming callbacks, and wrapped `encode` output buffer in an RAII `GMem` guard.
+- `sharp-rs-sys`: Corrected `vips_area_unref` safety docs to require a non-null pointer.
+
 ## [0.4.0] - 2026-12-04
 
 ### Added
